@@ -1,6588 +1,2302 @@
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
-local TweenService = game:GetService("TweenService")
-local StarterGui = game:GetService("StarterGui")
-local Lighting = game:GetService("Lighting")
-local Stats = game:GetService("Stats")
-local HttpService = game:GetService("HttpService")
-local LocalizationService = game:GetService("LocalizationService")
-local MarketplaceService = game:GetService("MarketplaceService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
+-- =========================================================================
+-- Fxield - Combined Single-File Script (main.lua)
+-- Merged from FXield_Source.zip (20 Lua scripts)
+-- Naming normalized to: Fxield
+-- Note: Original scripts were split into Shared, Server, and Client modules.
+-- =========================================================================
 
-local LocalPlayer = Players.LocalPlayer
-if not LocalPlayer then
-	return
-end
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-local Config = {
-	Name = "Fxield",
-	Version = "3.0.0",
-	OwnerLabel = "FxplayzOfficial",
-	DefaultTheme = "Midnight",
-	GuiName = "FxieldUI",
-	RunningAttribute = "FxieldRunning",
-	MaxOutputLines = 120,
-	HeaderHeight = 48,
-	CompactBreakpoint = 640,
-	Margin = 8,
-	DefaultToggleKey = "RightControl",
-	RequireKey = false,
-	AccessKey = "",
-	SplashSteps = { "Loading interface", "Preparing commands", "Almost ready" },
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Shared/Config.lua
+-- -------------------------------------------------------------------------
+-- Fxield by FxplayzOfficial | Config (shared; server is authoritative for every value here)
+return {
+	Brand = "Fxield",
+	Author = "FxplayzOfficial",
+	Version = "1.0.0",
+
+	-- Permissions ---------------------------------------------------------
+	AdminUserIds = { 0 },        -- REPLACE 0 with your UserId (FxplayzOfficial). Add more ids as needed.
+	CreatorIsAdmin = true,       -- game.CreatorId counts as admin (user-owned places)
+	StudioAllAdmins = false,     -- true = everyone is admin inside Studio Play tests ONLY (never in live servers)
+
+	-- Persistence ---------------------------------------------------------
+	DataStorePrefix = "Fxield_v1",
+	AutosaveSeconds = 60,
+
+	-- Test currency (Fxield's own ledger; never touches the game's real economy)
+	CurrencyName = "FX Credits",
+	StartingBalance = 0,
+	MaxBalance = 1e12,
+	MaxLogEntries = 200,
+
+	-- Bulk purchasing -----------------------------------------------------
+	MaxQueueEntries = 40,        -- distinct items per batch
+	MaxQuantityPerEntry = 100,
+	MaxUnitsPerBatch = 500,
+	PurchaseChunk = 10,          -- entries processed per progress tick
+
+	-- Placement -----------------------------------------------------------
+	MaxPlacedPerBase = 1000,
+	MaxPlaceBatch = 50,
+	MaxBuildHeight = 200,        -- studs above the base plate
+	AnchorPlaced = true,
+	MaxBuildSlots = 20,
+
+	-- Bases ---------------------------------------------------------------
+	BaseCount = 8,
+	BaseSize = Vector3.new(120, 2, 120),
+	BaseOrigin = Vector3.new(0, 300, 0),   -- where the base row is generated if you have no FxieldBases folder
+	BaseSpacing = 40,
+
+	-- Wires ---------------------------------------------------------------
+	MaxWires = 300,
+	MaxLabelLength = 40,
+	WireTypes = {
+		Power  = { Color = Color3.fromRGB(255, 196, 0),  MaxLength = 80 },
+		Signal = { Color = Color3.fromRGB(0, 200, 255),  MaxLength = 120 },
+		Logic  = { Color = Color3.fromRGB(180, 90, 255), MaxLength = 120 },
+	},
+	MinWireWidth = 0.1,
+	MaxWireWidth = 1.0,
+
+	-- Images --------------------------------------------------------------
+	-- Non-admins may only use these asset ids. Admins may add more at runtime (saved).
+	AllowedImages = {},
+	MaxImageConfigs = 20,
+
+	-- Rate limits: [action] = { perSecond, burst }
+	RateDefault = { 5, 10 },
+	RateLimits = {
+		Purchase_Batch = { 1, 3 },
+		Place_Many = { 1, 3 },
+		Build_Save = { 0.5, 2 },
+		Build_Load = { 0.5, 2 },
+		Admin_SetBalance = { 2, 5 },
+		Admin_AddBalance = { 2, 5 },
+		Image_Validate = { 1, 4 },
+	},
 }
 
-if PlayerGui:GetAttribute(Config.RunningAttribute) then
-	return
-end
 
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Shared/Util.lua
+-- -------------------------------------------------------------------------
 local Util = {}
-local Janitor = { items = {}, threads = {} }
-local Theme = {}
-local Style = {}
-local UI = {}
-local Notify = {}
-local Registry = {}
-local Console = {}
-local Session = {}
-local View = {}
-local App = {}
-local Pages = {}
-local Prefs = {}
 
-local PrefDefaults = {
-	theme = Config.DefaultTheme,
-	accent = "",
-	uiScale = 1,
-	textScale = 1,
-	transparency = 0,
-	cornerRadius = 12,
-	reduceMotion = false,
-	compact = "auto",
-	touchTargets = "normal",
-	font = "Gotham",
-	windowSize = "medium",
-	notifications = true,
-	notifySeconds = 4,
-	notifyLimit = 4,
-	notifyPosition = "topright",
-	tooltips = true,
-	autocomplete = true,
-	prefix = ";",
-	toggleKey = Config.DefaultToggleKey,
-	historySize = 50,
-	locked = false,
-}
-
-for key, value in pairs(PrefDefaults) do
-	Prefs[key] = value
-end
-
-function Util.rgb(r, g, b)
-	return Color3.fromRGB(r, g, b)
-end
-
-function Util.trim(text)
-	return text:match("^%s*(.-)%s*$")
-end
-
-function Util.clamp(n, low, high)
-	return math.max(low, math.min(high, n))
-end
-
-function Util.round(n, places)
-	local m = 10 ^ (places or 0)
-	return math.floor(n * m + 0.5) / m
-end
-
-function Util.isFinite(n)
+function Util.isFiniteNumber(n)
 	return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
 end
 
-function Util.startsWith(text, prefix)
-	return text:sub(1, #prefix) == prefix
+function Util.isInt(n)
+	return Util.isFiniteNumber(n) and n % 1 == 0
+end
+
+function Util.packCF(cf)
+	local c = { cf:GetComponents() }
+	for i, v in ipairs(c) do c[i] = math.round(v * 100000) / 100000 end
+	return c
+end
+
+-- returns CFrame or nil when the table is not a valid 12-number array
+function Util.unpackCF(t)
+	if type(t) ~= "table" or #t ~= 12 then return nil end
+	for i = 1, 12 do
+		if not Util.isFiniteNumber(t[i]) then return nil end
+		if math.abs(t[i]) > 1e5 then return nil end
+	end
+	return CFrame.new(table.unpack(t))
+end
+
+function Util.cleanString(s, maxLen)
+	if type(s) ~= "string" then return nil end
+	s = s:gsub("[%c]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if #s == 0 or #s > maxLen then return nil end
+	return s
 end
 
 function Util.formatNumber(n)
-	local negative = n < 0
-	local digits = string.format("%.0f", math.floor(math.abs(n) + 0.5))
-	local reversed = digits:reverse():gsub("(%d%d%d)", "%1,")
-	local formatted = reversed:reverse()
-	if formatted:sub(1, 1) == "," then
-		formatted = formatted:sub(2)
-	end
-	return (negative and "-" or "") .. formatted
-end
-
-function Util.formatDuration(seconds)
-	seconds = math.max(0, math.floor(seconds))
-	local h = seconds // 3600
-	local m = (seconds % 3600) // 60
-	local s = seconds % 60
-	if h > 0 then
-		return ("%dh %02dm %02ds"):format(h, m, s)
-	elseif m > 0 then
-		return ("%dm %02ds"):format(m, s)
-	end
-	return ("%ds"):format(s)
-end
-
-function Util.parseBool(token)
-	if type(token) ~= "string" then
-		return nil
-	end
-	local t = token:lower()
-	if t == "on" or t == "true" or t == "yes" or t == "1" or t == "enable" or t == "enabled" then
-		return true
-	elseif t == "off" or t == "false" or t == "no" or t == "0" or t == "disable" or t == "disabled" then
-		return false
-	end
-	return nil
-end
-
-function Util.parseHex(text)
-	if type(text) ~= "string" then
-		return nil
-	end
-	local hex = text:match("^#?(%x%x%x%x%x%x)$")
-	if not hex then
-		return nil
-	end
-	local r = tonumber(hex:sub(1, 2), 16)
-	local g = tonumber(hex:sub(3, 4), 16)
-	local b = tonumber(hex:sub(5, 6), 16)
-	return Color3.fromRGB(r, g, b), "#" .. hex:upper()
-end
-
-function Util.titleCase(text)
-	return (text:gsub("(%a)([%w']*)", function(first, rest)
-		return first:upper() .. rest:lower()
-	end))
-end
-
-function Util.words(text)
-	local list = {}
-	for word in text:gmatch("%S+") do
-		table.insert(list, word)
-	end
-	return list
-end
-
-function Util.distance(a, b)
-	local la, lb = #a, #b
-	if math.abs(la - lb) > 3 then
-		return 99
-	end
-	local previous = {}
-	for j = 0, lb do
-		previous[j] = j
-	end
-	for i = 1, la do
-		local current = { [0] = i }
-		for j = 1, lb do
-			local cost = (a:sub(i, i) == b:sub(j, j)) and 0 or 1
-			current[j] = math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
-		end
-		previous = current
-	end
-	return previous[lb]
-end
-
-function Util.tokenize(line)
-	local tokens = {}
-	local i, n = 1, #line
-	while i <= n do
-		local c = line:sub(i, i)
-		if c:match("%s") then
-			i += 1
-		elseif c == '"' or c == "'" then
-			local buffer = {}
-			local closed = false
-			i += 1
-			while i <= n do
-				local ch = line:sub(i, i)
-				if ch == "\\" and i < n then
-					table.insert(buffer, line:sub(i + 1, i + 1))
-					i += 2
-				elseif ch == c then
-					closed = true
-					i += 1
-					break
-				else
-					table.insert(buffer, ch)
-					i += 1
-				end
-			end
-			if not closed then
-				return nil, "A quotation mark was opened but never closed."
-			end
-			table.insert(tokens, table.concat(buffer))
-		else
-			local j = i
-			while j <= n and not line:sub(j, j):match("%s") do
-				j += 1
-			end
-			table.insert(tokens, line:sub(i, j - 1))
-			i = j
-		end
-	end
-	return tokens
-end
-
-Util.mathFunctions = {
-	sqrt = math.sqrt,
-	abs = math.abs,
-	floor = math.floor,
-	ceil = math.ceil,
-	round = function(x)
-		return math.floor(x + 0.5)
-	end,
-	sin = math.sin,
-	cos = math.cos,
-	tan = math.tan,
-	asin = math.asin,
-	acos = math.acos,
-	atan = math.atan,
-	log = function(x)
-		return math.log(x, 10)
-	end,
-	ln = function(x)
-		return math.log(x)
-	end,
-	exp = math.exp,
-	deg = math.deg,
-	rad = math.rad,
-	sign = function(x)
-		return x > 0 and 1 or (x < 0 and -1 or 0)
-	end,
-}
-
-Util.mathMulti = { min = math.min, max = math.max }
-Util.mathConstants = { pi = math.pi, e = math.exp(1) }
-
-function Util.evaluate(expression)
-	if #expression > 160 then
-		return nil, "That expression is too long."
-	end
-	local tokens = {}
-	local i, n = 1, #expression
-	while i <= n do
-		local c = expression:sub(i, i)
-		if c:match("%s") then
-			i += 1
-		elseif c:match("[%d%.]") then
-			local text = expression:match("^%d*%.?%d*", i)
-			local value = tonumber(text)
-			if not value then
-				return nil, "Bad number '" .. text .. "'."
-			end
-			table.insert(tokens, { kind = "num", value = value })
-			i += #text
-		elseif c:match("[%a_]") then
-			local word = expression:match("^[%a_][%w_]*", i)
-			table.insert(tokens, { kind = "name", value = word:lower() })
-			i += #word
-		elseif c:match("[%+%-%*/%%%^%(%),]") then
-			table.insert(tokens, { kind = "op", value = c })
-			i += 1
-		else
-			return nil, "Unexpected character '" .. c .. "'."
-		end
-	end
-
-	local position = 1
-	local depth = 0
-	local parseExpression
-
-	local function peek()
-		return tokens[position]
-	end
-
-	local function isOp(value)
-		local t = tokens[position]
-		return t ~= nil and t.kind == "op" and t.value == value
-	end
-
-	local function parsePrimary()
-		local t = tokens[position]
-		if not t then
-			error("The expression ended unexpectedly.", 0)
-		end
-		if t.kind == "num" then
-			position += 1
-			return t.value
-		elseif t.kind == "name" then
-			position += 1
-			if Util.mathConstants[t.value] and not isOp("(") then
-				return Util.mathConstants[t.value]
-			end
-			local single = Util.mathFunctions[t.value]
-			local multi = Util.mathMulti[t.value]
-			if not (single or multi) then
-				error("Unknown name '" .. t.value .. "'.", 0)
-			end
-			if not isOp("(") then
-				error("Function '" .. t.value .. "' needs parentheses.", 0)
-			end
-			position += 1
-			local values = {}
-			if not isOp(")") then
-				table.insert(values, parseExpression())
-				while isOp(",") do
-					position += 1
-					table.insert(values, parseExpression())
-				end
-			end
-			if not isOp(")") then
-				error("Missing ')'.", 0)
-			end
-			position += 1
-			if single then
-				if #values ~= 1 then
-					error(t.value .. " takes exactly one value.", 0)
-				end
-				return single(values[1])
-			end
-			if #values < 1 then
-				error(t.value .. " needs at least one value.", 0)
-			end
-			return multi(table.unpack(values))
-		elseif t.kind == "op" and t.value == "(" then
-			position += 1
-			local value = parseExpression()
-			if not isOp(")") then
-				error("Missing ')'.", 0)
-			end
-			position += 1
-			return value
-		end
-		error("Unexpected '" .. tostring(t.value) .. "'.", 0)
-	end
-
-	local parseUnary
-
-	local function parsePower()
-		local base = parsePrimary()
-		if isOp("^") then
-			position += 1
-			local exponent = parseUnary()
-			return base ^ exponent
-		end
-		return base
-	end
-
-	parseUnary = function()
-		if isOp("-") then
-			position += 1
-			return -parseUnary()
-		elseif isOp("+") then
-			position += 1
-			return parseUnary()
-		end
-		return parsePower()
-	end
-
-	local function parseTerm()
-		local value = parseUnary()
-		while isOp("*") or isOp("/") or isOp("%") do
-			local op = tokens[position].value
-			position += 1
-			local right = parseUnary()
-			if op == "*" then
-				value = value * right
-			elseif op == "/" then
-				value = value / right
-			else
-				value = value % right
-			end
-		end
-		return value
-	end
-
-	parseExpression = function()
-		depth += 1
-		if depth > 40 then
-			error("That expression is nested too deeply.", 0)
-		end
-		local value = parseTerm()
-		while isOp("+") or isOp("-") do
-			local op = tokens[position].value
-			position += 1
-			local right = parseTerm()
-			value = (op == "+") and (value + right) or (value - right)
-		end
-		depth -= 1
-		return value
-	end
-
-	local ok, result = pcall(function()
-		local value = parseExpression()
-		if peek() then
-			error("Unexpected '" .. tostring(peek().value) .. "'.", 0)
-		end
-		return value
-	end)
-	if not ok then
-		return nil, tostring(result)
-	end
-	if not Util.isFinite(result) then
-		return nil, "The result is not a finite number (check for division by zero)."
-	end
-	return result
-end
-
-Util.base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-function Util.base64Encode(data)
-	local out = {}
-	for i = 1, #data, 3 do
-		local a, b, c = data:byte(i, i + 2)
-		local triple = bit32.lshift(a, 16) + bit32.lshift(b or 0, 8) + (c or 0)
-		local c1 = bit32.rshift(triple, 18) % 64
-		local c2 = bit32.rshift(triple, 12) % 64
-		local c3 = bit32.rshift(triple, 6) % 64
-		local c4 = triple % 64
-		table.insert(out, Util.base64Chars:sub(c1 + 1, c1 + 1))
-		table.insert(out, Util.base64Chars:sub(c2 + 1, c2 + 1))
-		table.insert(out, b and Util.base64Chars:sub(c3 + 1, c3 + 1) or "=")
-		table.insert(out, c and Util.base64Chars:sub(c4 + 1, c4 + 1) or "=")
-	end
-	return table.concat(out)
-end
-
-function Util.base64Decode(text)
-	text = text:gsub("%s", "")
-	if #text % 4 ~= 0 or text:find("[^%w%+/=]") then
-		return nil, "That is not valid Base64 text."
-	end
-	local out = {}
-	for i = 1, #text, 4 do
-		local values = {}
-		local padding = 0
-		for j = 0, 3 do
-			local ch = text:sub(i + j, i + j)
-			if ch == "=" then
-				padding += 1
-				values[j + 1] = 0
-			else
-				if padding > 0 then
-					return nil, "That is not valid Base64 text."
-				end
-				local index = Util.base64Chars:find(ch, 1, true)
-				if not index then
-					return nil, "That is not valid Base64 text."
-				end
-				values[j + 1] = index - 1
-			end
-		end
-		local triple = bit32.lshift(values[1], 18) + bit32.lshift(values[2], 12) + bit32.lshift(values[3], 6) + values[4]
-		table.insert(out, string.char(bit32.rshift(triple, 16) % 256))
-		if padding < 2 then
-			table.insert(out, string.char(bit32.rshift(triple, 8) % 256))
-		end
-		if padding < 1 then
-			table.insert(out, string.char(triple % 256))
-		end
-	end
-	return table.concat(out)
-end
-
-function Janitor.add(item)
-	table.insert(Janitor.items, item)
-	return item
-end
-
-function Janitor.connect(signal, handler)
-	return Janitor.add(signal:Connect(handler))
-end
-
-function Janitor.delay(seconds, handler)
-	local thread
-	thread = task.delay(seconds, function()
-		Janitor.threads[thread] = nil
-		handler()
-	end)
-	Janitor.threads[thread] = true
-	return thread
-end
-
-function Janitor.cancel(thread)
-	Janitor.threads[thread] = nil
-	pcall(task.cancel, thread)
-end
-
-function Janitor.counts()
-	local connections, instances = 0, 0
-	for _, item in ipairs(Janitor.items) do
-		if typeof(item) == "RBXScriptConnection" then
-			connections += 1
-		elseif typeof(item) == "Instance" then
-			instances += 1
-		end
-	end
-	local threads = 0
-	for _ in pairs(Janitor.threads) do
-		threads += 1
-	end
-	return connections, instances, threads
-end
-
-function Janitor.cleanup()
-	for thread in pairs(Janitor.threads) do
-		pcall(task.cancel, thread)
-	end
-	table.clear(Janitor.threads)
-	for i = #Janitor.items, 1, -1 do
-		local item = Janitor.items[i]
-		local kind = typeof(item)
-		if kind == "RBXScriptConnection" then
-			item:Disconnect()
-		elseif kind == "Instance" then
-			item:Destroy()
-		elseif kind == "function" then
-			pcall(item)
-		end
-	end
-	table.clear(Janitor.items)
-end
-
-Theme.order = { "Midnight", "Violet", "Ocean", "Emerald", "Rose", "Light", "High Contrast" }
-
-Theme.palettes = {
-	Midnight = {
-		bg = Util.rgb(15, 16, 20), surface = Util.rgb(22, 24, 30), surface2 = Util.rgb(30, 32, 40), surface3 = Util.rgb(41, 44, 55),
-		border = Util.rgb(52, 56, 70), text = Util.rgb(234, 236, 242), textDim = Util.rgb(148, 154, 170),
-		accent = Util.rgb(139, 92, 246), accentText = Util.rgb(255, 255, 255), onDanger = Util.rgb(255, 255, 255),
-		success = Util.rgb(74, 198, 128), warning = Util.rgb(240, 178, 64), danger = Util.rgb(238, 92, 104),
-	},
-	Violet = {
-		bg = Util.rgb(18, 14, 28), surface = Util.rgb(27, 21, 42), surface2 = Util.rgb(37, 29, 58), surface3 = Util.rgb(51, 40, 80),
-		border = Util.rgb(70, 56, 108), text = Util.rgb(240, 235, 252), textDim = Util.rgb(166, 152, 196),
-		accent = Util.rgb(167, 120, 255), accentText = Util.rgb(20, 12, 36), onDanger = Util.rgb(255, 255, 255),
-		success = Util.rgb(92, 205, 140), warning = Util.rgb(244, 186, 80), danger = Util.rgb(242, 100, 120),
-	},
-	Ocean = {
-		bg = Util.rgb(11, 18, 26), surface = Util.rgb(16, 27, 38), surface2 = Util.rgb(23, 38, 53), surface3 = Util.rgb(33, 52, 72),
-		border = Util.rgb(45, 70, 96), text = Util.rgb(228, 238, 247), textDim = Util.rgb(135, 160, 184),
-		accent = Util.rgb(56, 178, 224), accentText = Util.rgb(6, 20, 30), onDanger = Util.rgb(255, 255, 255),
-		success = Util.rgb(70, 204, 140), warning = Util.rgb(240, 184, 80), danger = Util.rgb(240, 96, 108),
-	},
-	Emerald = {
-		bg = Util.rgb(12, 19, 17), surface = Util.rgb(18, 29, 26), surface2 = Util.rgb(26, 41, 36), surface3 = Util.rgb(37, 58, 51),
-		border = Util.rgb(50, 78, 68), text = Util.rgb(229, 244, 238), textDim = Util.rgb(137, 170, 157),
-		accent = Util.rgb(52, 199, 140), accentText = Util.rgb(6, 26, 18), onDanger = Util.rgb(255, 255, 255),
-		success = Util.rgb(96, 214, 150), warning = Util.rgb(240, 186, 80), danger = Util.rgb(240, 100, 110),
-	},
-	Rose = {
-		bg = Util.rgb(22, 13, 17), surface = Util.rgb(33, 20, 26), surface2 = Util.rgb(45, 28, 36), surface3 = Util.rgb(61, 39, 50),
-		border = Util.rgb(86, 55, 70), text = Util.rgb(248, 233, 238), textDim = Util.rgb(184, 145, 159),
-		accent = Util.rgb(240, 98, 146), accentText = Util.rgb(40, 8, 20), onDanger = Util.rgb(255, 255, 255),
-		success = Util.rgb(92, 205, 140), warning = Util.rgb(244, 188, 84), danger = Util.rgb(250, 110, 110),
-	},
-	Light = {
-		bg = Util.rgb(242, 243, 247), surface = Util.rgb(252, 252, 254), surface2 = Util.rgb(240, 242, 247), surface3 = Util.rgb(226, 229, 238),
-		border = Util.rgb(203, 208, 222), text = Util.rgb(26, 29, 38), textDim = Util.rgb(98, 106, 126),
-		accent = Util.rgb(110, 70, 220), accentText = Util.rgb(255, 255, 255), onDanger = Util.rgb(255, 255, 255),
-		success = Util.rgb(25, 140, 80), warning = Util.rgb(190, 120, 10), danger = Util.rgb(200, 48, 62),
-	},
-	["High Contrast"] = {
-		bg = Util.rgb(0, 0, 0), surface = Util.rgb(8, 8, 8), surface2 = Util.rgb(20, 20, 20), surface3 = Util.rgb(44, 44, 44),
-		border = Util.rgb(255, 255, 255), text = Util.rgb(255, 255, 255), textDim = Util.rgb(224, 224, 224),
-		accent = Util.rgb(255, 214, 0), accentText = Util.rgb(0, 0, 0), onDanger = Util.rgb(0, 0, 0),
-		success = Util.rgb(0, 255, 128), warning = Util.rgb(255, 170, 0), danger = Util.rgb(255, 96, 96),
-	},
-}
-
-Theme.name = Config.DefaultTheme
-Theme.previewName = nil
-Theme.accentOverride = nil
-Theme.bindings = setmetatable({}, { __mode = "k" })
-
-function Theme.current()
-	return Theme.palettes[Theme.previewName or Theme.name]
-end
-
-function Theme.luminance(color)
-	return 0.299 * color.R + 0.587 * color.G + 0.114 * color.B
-end
-
-function Theme.color(role)
-	local palette = Theme.current()
-	if role == "accent" then
-		return Theme.accentOverride or palette.accent
-	elseif role == "accentText" then
-		if Theme.accentOverride then
-			return Theme.luminance(Theme.accentOverride) > 0.6 and Util.rgb(16, 17, 22) or Util.rgb(255, 255, 255)
-		end
-		return palette.accentText
-	end
-	return palette[role] or palette.text
-end
-
-function Theme.bind(inst, property, role)
-	local props = Theme.bindings[inst]
-	if not props then
-		props = {}
-		Theme.bindings[inst] = props
-	end
-	props[property] = role
-	inst[property] = Theme.color(role)
-end
-
-function Theme.apply()
-	for inst, props in pairs(Theme.bindings) do
-		for property, role in pairs(props) do
-			inst[property] = Theme.color(role)
-		end
-	end
-	if App.onThemeChanged then
-		App.onThemeChanged()
-	end
-end
-
-function Theme.set(name)
-	if not Theme.palettes[name] then
-		return false
-	end
-	Theme.name = name
-	Theme.previewName = nil
-	Prefs.theme = name
-	Theme.apply()
-	return true
-end
-
-function Theme.preview(name)
-	if not Theme.palettes[name] then
-		return false
-	end
-	Theme.previewName = name
-	Theme.apply()
-	return true
-end
-
-function Theme.cancelPreview()
-	if Theme.previewName then
-		Theme.previewName = nil
-		Theme.apply()
-	end
-end
-
-function Theme.commitPreview()
-	if Theme.previewName then
-		return Theme.set(Theme.previewName)
-	end
-	return false
-end
-
-function Theme.setAccent(hex)
-	if hex == nil or hex == "" then
-		Theme.accentOverride = nil
-		Prefs.accent = ""
-	else
-		local color, normalized = Util.parseHex(hex)
-		if not color then
-			return false
-		end
-		Theme.accentOverride = color
-		Prefs.accent = normalized
-	end
-	Theme.apply()
-	return true
-end
-
-function Theme.cycle(step)
-	local index = table.find(Theme.order, Theme.name) or 1
-	index = ((index - 1 + step) % #Theme.order) + 1
-	Theme.set(Theme.order[index])
-	return Theme.name
-end
-
-Style.textRegistry = setmetatable({}, { __mode = "k" })
-Style.cornerRegistry = setmetatable({}, { __mode = "k" })
-Style.touchRegistry = setmetatable({}, { __mode = "k" })
-Style.fonts = {
-	Gotham = { regular = Enum.Font.Gotham, medium = Enum.Font.GothamMedium, bold = Enum.Font.GothamBold },
-	SourceSans = { regular = Enum.Font.SourceSans, medium = Enum.Font.SourceSansSemibold, bold = Enum.Font.SourceSansBold },
-	Arial = { regular = Enum.Font.Arial, medium = Enum.Font.Arial, bold = Enum.Font.ArialBold },
-}
-Style.familyOrder = { "Gotham", "SourceSans", "Arial" }
-
-function Style.fontFor(weight)
-	if weight == "mono" then
-		return Enum.Font.Code
-	end
-	local family = Style.fonts[Prefs.font] or Style.fonts.Gotham
-	return family[weight] or family.regular
-end
-
-function Style.registerText(inst, baseSize, weight)
-	Style.textRegistry[inst] = { base = baseSize, weight = weight or "regular" }
-	inst.TextSize = math.floor(baseSize * Prefs.textScale + 0.5)
-	inst.Font = Style.fontFor(weight or "regular")
-end
-
-function Style.applyText()
-	for inst, info in pairs(Style.textRegistry) do
-		inst.TextSize = math.floor(info.base * Prefs.textScale + 0.5)
-	end
-end
-
-function Style.applyFont()
-	for inst, info in pairs(Style.textRegistry) do
-		inst.Font = Style.fontFor(info.weight)
-	end
-end
-
-function Style.registerCorner(corner, factor)
-	Style.cornerRegistry[corner] = factor
-	corner.CornerRadius = UDim.new(0, math.floor(Prefs.cornerRadius * factor + 0.5))
-end
-
-function Style.applyCorners()
-	for corner, factor in pairs(Style.cornerRegistry) do
-		corner.CornerRadius = UDim.new(0, math.floor(Prefs.cornerRadius * factor + 0.5))
-	end
-end
-
-function Style.registerTouch(button, baseHeight)
-	Style.touchRegistry[button] = baseHeight
-	local scale = Prefs.touchTargets == "large" and 1.3 or 1
-	button.Size = UDim2.new(button.Size.X.Scale, button.Size.X.Offset, 0, math.floor(baseHeight * scale + 0.5))
-end
-
-function Style.applyTouch()
-	local scale = Prefs.touchTargets == "large" and 1.3 or 1
-	for button, baseHeight in pairs(Style.touchRegistry) do
-		button.Size = UDim2.new(button.Size.X.Scale, button.Size.X.Offset, 0, math.floor(baseHeight * scale + 0.5))
-	end
-end
-
-function UI.wrapList(parent, gap)
-	local layout = UI.list(parent, gap, true)
-	local ok = pcall(function()
-		layout.Wraps = true
-	end)
-	if not ok then
-		layout.FillDirection = Enum.FillDirection.Vertical
-	end
-	return layout
-end
-
-function UI.new(className, props)
-	local inst = Instance.new(className)
-	local parent
-	for key, value in pairs(props or {}) do
-		if key == "Parent" then
-			parent = value
-		else
-			inst[key] = value
-		end
-	end
-	inst.Parent = parent
-	return inst
-end
-
-function UI.tween(inst, goal, seconds)
-	if Prefs.reduceMotion then
-		for key, value in pairs(goal) do
-			inst[key] = value
-		end
-		return
-	end
-	TweenService:Create(inst, TweenInfo.new(seconds or 0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), goal):Play()
-end
-
-function UI.corner(parent, factor)
-	local corner = UI.new("UICorner", { Parent = parent })
-	Style.registerCorner(corner, factor or 0.6)
-	return corner
-end
-
-function UI.stroke(parent, role, thickness)
-	local stroke = UI.new("UIStroke", {
-		Thickness = thickness or 1,
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-		Parent = parent,
-	})
-	Theme.bind(stroke, "Color", role or "border")
-	return stroke
-end
-
-function UI.padding(parent, left, top, right, bottom)
-	top = top or left
-	right = right or left
-	bottom = bottom or top
-	return UI.new("UIPadding", {
-		PaddingLeft = UDim.new(0, left),
-		PaddingTop = UDim.new(0, top),
-		PaddingRight = UDim.new(0, right),
-		PaddingBottom = UDim.new(0, bottom),
-		Parent = parent,
-	})
-end
-
-function UI.list(parent, gap, horizontal)
-	return UI.new("UIListLayout", {
-		Padding = UDim.new(0, gap or 8),
-		FillDirection = horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Parent = parent,
-	})
-end
-
-function UI.label(parent, text, size, role, weight, props)
-	local label = UI.new("TextLabel", {
-		BackgroundTransparency = 1,
-		Text = text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextYAlignment = Enum.TextYAlignment.Top,
-		TextWrapped = true,
-		RichText = false,
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Parent = parent,
-	})
-	Style.registerText(label, size or 14, weight)
-	Theme.bind(label, "TextColor3", role or "text")
-	for key, value in pairs(props or {}) do
-		label[key] = value
-	end
-	return label
-end
-
-function UI.setEnabled(button, enabled)
-	button.Active = enabled
-	button.AutoButtonColor = enabled
-	button.TextTransparency = enabled and 0 or 0.55
-end
-
-function UI.button(parent, text, onClick, style, props)
-	style = style or "default"
-	local background = style == "primary" and "accent" or (style == "danger" and "danger" or (style == "ghost" and "surface" or "surface3"))
-	local foreground = style == "primary" and "accentText" or (style == "danger" and "onDanger" or "text")
-	local button = UI.new("TextButton", {
-		Text = text,
-		AutoButtonColor = true,
-		TextWrapped = true,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Size = UDim2.new(0, 96, 0, 38),
-		Parent = parent,
-	})
-	Style.registerText(button, 14, "medium")
-	Theme.bind(button, "BackgroundColor3", background)
-	Theme.bind(button, "TextColor3", foreground)
-	UI.corner(button, 0.6)
-	if style == "ghost" then
-		UI.stroke(button, "border", 1)
-	end
-	for key, value in pairs(props or {}) do
-		button[key] = value
-	end
-	Style.registerTouch(button, button.Size.Y.Offset)
-	button.Activated:Connect(function()
-		if onClick then
-			local ok, err = pcall(onClick)
-			if not ok then
-				Notify.show("error", "Something went wrong: " .. tostring(err))
-			end
-		end
-	end)
-	return button
-end
-
-function UI.card(parent, title, subtitle, order)
-	local card = UI.new("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = order or 0,
-		Parent = parent,
-	})
-	Theme.bind(card, "BackgroundColor3", "surface")
-	card.BackgroundTransparency = Prefs.transparency
-	App.glass[card] = true
-	UI.corner(card, 0.8)
-	UI.stroke(card, "border", 1)
-	UI.padding(card, 14)
-	UI.list(card, 10)
-	if title then
-		UI.label(card, title, 16, "text", "bold", { LayoutOrder = 1 })
-	end
-	if subtitle and subtitle ~= "" then
-		UI.label(card, subtitle, 13, "textDim", "regular", { LayoutOrder = 2 })
-	end
-	local content = UI.new("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = 3,
-		Parent = card,
-	})
-	UI.list(content, 8)
-	return card, content
-end
-
-function UI.drag(handle, onBegin, onMove, onEnd)
-	local stop
-	Janitor.connect(handle.InputBegan, function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
-		if stop then
-			stop()
-		end
-		local start = Vector2.new(input.Position.X, input.Position.Y)
-		local state = onBegin(start)
-		local moveConnection, endConnection
-		stop = function()
-			if moveConnection then
-				moveConnection:Disconnect()
-				moveConnection = nil
-			end
-			if endConnection then
-				endConnection:Disconnect()
-				endConnection = nil
-			end
-			stop = nil
-			if onEnd then
-				onEnd(state)
-			end
-		end
-		moveConnection = UserInputService.InputChanged:Connect(function(changed)
-			if changed.UserInputType == Enum.UserInputType.MouseMovement or changed.UserInputType == Enum.UserInputType.Touch then
-				local position = Vector2.new(changed.Position.X, changed.Position.Y)
-				onMove(state, position - start, position)
-			end
-		end)
-		endConnection = UserInputService.InputEnded:Connect(function(ended)
-			if ended.UserInputType == input.UserInputType and stop then
-				stop()
-			end
-		end)
-	end)
-	Janitor.add(function()
-		if stop then
-			stop()
-		end
-	end)
-end
-
-function UI.toggle(parent, value, onChanged)
-	local state = value and true or false
-	local track = UI.new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		Size = UDim2.fromOffset(52, 28),
-		Parent = parent,
-	})
-	UI.corner(track, 1.2)
-	local knob = UI.new("Frame", {
-		Size = UDim2.fromOffset(22, 22),
-		BackgroundColor3 = Util.rgb(255, 255, 255),
-		Parent = track,
-	})
-	UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = knob })
-
-	local function render(animate)
-		local goal = state and UDim2.new(1, -25, 0.5, -11) or UDim2.new(0, 3, 0.5, -11)
-		if animate then
-			UI.tween(knob, { Position = goal }, 0.12)
-		else
-			knob.Position = goal
-		end
-		Theme.bind(track, "BackgroundColor3", state and "accent" or "surface3")
-	end
-	render(false)
-
-	track.Activated:Connect(function()
-		state = not state
-		render(true)
-		if onChanged then
-			onChanged(state)
-		end
-	end)
-	return {
-		instance = track,
-		set = function(v)
-			state = v and true or false
-			render(false)
-		end,
-		get = function()
-			return state
-		end,
-	}
-end
-
-function UI.slider(parent, min, max, step, value, onChanged, format, onRelease)
-	format = format or tostring
-	local holder = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 32), Parent = parent })
-	local valueLabel = UI.new("TextLabel", {
-		BackgroundTransparency = 1,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		Text = "",
-		Size = UDim2.new(0, 64, 1, 0),
-		Position = UDim2.new(1, -64, 0, 0),
-		Parent = holder,
-	})
-	Style.registerText(valueLabel, 13, "regular")
-	Theme.bind(valueLabel, "TextColor3", "textDim")
-	local hit = UI.new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		BackgroundTransparency = 1,
-		Size = UDim2.new(1, -72, 1, 0),
-		Parent = holder,
-	})
-	local track = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 6), Position = UDim2.new(0, 0, 0.5, -3), Parent = hit })
-	Theme.bind(track, "BackgroundColor3", "surface3")
-	UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = track })
-	local fill = UI.new("Frame", { Size = UDim2.new(0, 0, 1, 0), BorderSizePixel = 0, Parent = track })
-	Theme.bind(fill, "BackgroundColor3", "accent")
-	UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = fill })
-	local knob = UI.new("Frame", {
-		Size = UDim2.fromOffset(20, 20),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0, 0, 0.5, 0),
-		BackgroundColor3 = Util.rgb(255, 255, 255),
-		Parent = hit,
-	})
-	UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = knob })
-
-	local current = value or min
-	local function render(v)
-		local alpha = max > min and Util.clamp((v - min) / (max - min), 0, 1) or 0
-		fill.Size = UDim2.new(alpha, 0, 1, 0)
-		knob.Position = UDim2.new(alpha, 0, 0.5, 0)
-		valueLabel.Text = format(v)
-	end
-	local function setFromX(x)
-		local width = hit.AbsoluteSize.X
-		if width <= 0 then
-			return
-		end
-		local alpha = Util.clamp((x - hit.AbsolutePosition.X) / width, 0, 1)
-		local v = min + alpha * (max - min)
-		if step and step > 0 then
-			v = math.floor(v / step + 0.5) * step
-		end
-		v = tonumber(string.format("%.4f", Util.clamp(v, min, max)))
-		if v ~= current then
-			current = v
-			render(v)
-			if onChanged then
-				onChanged(v)
-			end
-		end
-	end
-	UI.drag(hit, function(position)
-		setFromX(position.X)
-	end, function(_, _, position)
-		setFromX(position.X)
-	end, function()
-		if onRelease then
-			onRelease(current)
-		end
-	end)
-	render(current)
-	return {
-		instance = holder,
-		set = function(v)
-			current = v
-			render(v)
-		end,
-		get = function()
-			return current
-		end,
-	}
-end
-
-function UI.input(parent, placeholder, text, onCommit)
-	local box = UI.new("TextBox", {
-		Text = text or "",
-		PlaceholderText = placeholder or "",
-		ClearTextOnFocus = false,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Size = UDim2.new(1, 0, 0, 40),
-		Parent = parent,
-	})
-	Style.registerText(box, 14, "regular")
-	Theme.bind(box, "BackgroundColor3", "surface3")
-	Theme.bind(box, "TextColor3", "text")
-	Theme.bind(box, "PlaceholderColor3", "textDim")
-	UI.corner(box, 0.6)
-	UI.padding(box, 12, 0)
-	Style.registerTouch(box, 40)
-	Janitor.connect(box.FocusLost, function(enterPressed)
-		if onCommit then
-			onCommit(box.Text, enterPressed)
-		end
-	end)
-	return box
-end
-
-function UI.closePopup()
-	if UI.popup then
-		UI.popup:Destroy()
-		UI.popup = nil
-	end
-end
-
-function UI.openPopup(anchor, options, current, onPick)
-	UI.closePopup()
-	local layer = App.popupLayer
-	if not layer then
-		return
-	end
-	local scale = Prefs.uiScale
-	local rowHeight = math.floor(40 * scale * (Prefs.touchTargets == "large" and 1.2 or 1))
-	local height = math.min(#options * rowHeight, math.floor(240 * scale))
-	local position = anchor.AbsolutePosition - layer.AbsolutePosition
-	local size = anchor.AbsoluteSize
-	local y = position.Y + size.Y + 4
-	if y + height > layer.AbsoluteSize.Y - Config.Margin then
-		y = math.max(Config.Margin, position.Y - height - 4)
-	end
-	local width = math.min(size.X, layer.AbsoluteSize.X - Config.Margin * 2)
-	local x = Util.clamp(position.X, Config.Margin, math.max(Config.Margin, layer.AbsoluteSize.X - width - Config.Margin))
-
-	local blocker = UI.new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		Parent = layer,
-	})
-	UI.popup = blocker
-	blocker.Activated:Connect(UI.closePopup)
-
-	local list = UI.new("ScrollingFrame", {
-		Position = UDim2.fromOffset(x, y),
-		Size = UDim2.fromOffset(width, height),
-		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollBarThickness = 4,
-		BorderSizePixel = 0,
-		Parent = blocker,
-	})
-	Theme.bind(list, "BackgroundColor3", "surface2")
-	UI.corner(list, 0.6)
-	UI.stroke(list, "border", 1)
-	UI.list(list, 0)
-	for _, option in ipairs(options) do
-		local row = UI.new("TextButton", {
-			Text = tostring(option),
-			AutoButtonColor = true,
-			Size = UDim2.new(1, 0, 0, rowHeight),
-			Parent = list,
-		})
-		Style.registerText(row, 14 * scale, "regular")
-		Theme.bind(row, "BackgroundColor3", option == current and "surface3" or "surface2")
-		Theme.bind(row, "TextColor3", "text")
-		row.Activated:Connect(function()
-			UI.closePopup()
-			onPick(option)
-		end)
-	end
-end
-
-function UI.dropdown(parent, options, value, onChanged)
-	local button = UI.new("TextButton", {
-		Text = "",
-		AutoButtonColor = true,
-		Size = UDim2.new(1, 0, 0, 40),
-		Parent = parent,
-	})
-	Theme.bind(button, "BackgroundColor3", "surface3")
-	UI.corner(button, 0.6)
-	Style.registerTouch(button, 40)
-	local label = UI.new("TextLabel", {
-		BackgroundTransparency = 1,
-		Text = tostring(value),
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Size = UDim2.new(1, -36, 1, 0),
-		Position = UDim2.fromOffset(12, 0),
-		Parent = button,
-	})
-	Style.registerText(label, 14, "regular")
-	Theme.bind(label, "TextColor3", "text")
-	local arrow = UI.new("TextLabel", {
-		BackgroundTransparency = 1,
-		Text = "v",
-		Size = UDim2.new(0, 24, 1, 0),
-		Position = UDim2.new(1, -28, 0, 0),
-		Parent = button,
-	})
-	Style.registerText(arrow, 12, "bold")
-	Theme.bind(arrow, "TextColor3", "textDim")
-
-	local current = value
-	button.Activated:Connect(function()
-		UI.openPopup(button, options, current, function(option)
-			current = option
-			label.Text = tostring(option)
-			if onChanged then
-				onChanged(option)
-			end
-		end)
-	end)
-	return {
-		instance = button,
-		set = function(v)
-			current = v
-			label.Text = tostring(v)
-		end,
-		get = function()
-			return current
-		end,
-	}
-end
-
-function UI.chip(parent, text, selected, onClick)
-	local chip = UI.new("TextButton", {
-		Text = text,
-		AutoButtonColor = true,
-		Size = UDim2.new(0, 0, 0, 34),
-		AutomaticSize = Enum.AutomaticSize.X,
-		Parent = parent,
-	})
-	Style.registerText(chip, 13, "medium")
-	UI.corner(chip, 1.2)
-	UI.padding(chip, 14, 0)
-	local function render(isSelected)
-		Theme.bind(chip, "BackgroundColor3", isSelected and "accent" or "surface3")
-		Theme.bind(chip, "TextColor3", isSelected and "accentText" or "text")
-	end
-	render(selected)
-	chip.Activated:Connect(function()
-		if onClick then
-			onClick()
-		end
-	end)
-	return chip, render
-end
-
-function UI.confirm(message, onYes)
-	local layer = App.popupLayer
-	if not layer then
-		return
-	end
-	UI.closePopup()
-	local blocker = UI.new("TextButton", {
-		Text = "",
-		AutoButtonColor = false,
-		BackgroundColor3 = Util.rgb(0, 0, 0),
-		BackgroundTransparency = 0.45,
-		Size = UDim2.fromScale(1, 1),
-		Parent = layer,
-	})
-	UI.popup = blocker
-	local box = UI.new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.new(0.9, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Parent = blocker,
-	})
-	Theme.bind(box, "BackgroundColor3", "surface")
-	UI.corner(box, 1)
-	UI.stroke(box, "border", 1)
-	UI.padding(box, 18)
-	UI.list(box, 14)
-	UI.new("UISizeConstraint", { MaxSize = Vector2.new(360, math.huge), Parent = box })
-	UI.label(box, "Please confirm", 17, "text", "bold", { LayoutOrder = 1 })
-	UI.label(box, message, 14, "textDim", "regular", { LayoutOrder = 2 })
-	local buttons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 3, Parent = box })
-	UI.list(buttons, 10, true)
-	UI.button(buttons, "Cancel", UI.closePopup, "default", { Size = UDim2.new(0.5, -5, 0, 40) })
-	UI.button(buttons, "Confirm", function()
-		UI.closePopup()
-		onYes()
-	end, "primary", { Size = UDim2.new(0.5, -5, 0, 40) })
-end
-
-Notify.toasts = {}
-Notify.container = nil
-
-function Notify.reposition()
-	local container = Notify.container
-	if not container then
-		return
-	end
-	local position = Prefs.notifyPosition
-	local layout = container:FindFirstChildOfClass("UIListLayout")
-	if position == "topleft" then
-		container.AnchorPoint = Vector2.new(0, 0)
-		container.Position = UDim2.new(0, 12, 0, 12)
-		layout.HorizontalAlignment = Enum.HorizontalAlignment.Left
-		layout.VerticalAlignment = Enum.VerticalAlignment.Top
-	elseif position == "bottom" then
-		container.AnchorPoint = Vector2.new(0.5, 1)
-		container.Position = UDim2.new(0.5, 0, 1, -12)
-		layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-		layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
-	else
-		container.AnchorPoint = Vector2.new(1, 0)
-		container.Position = UDim2.new(1, -12, 0, 12)
-		layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-		layout.VerticalAlignment = Enum.VerticalAlignment.Top
-	end
-end
-
-function Notify.remove(toast)
-	local index = table.find(Notify.toasts, toast)
-	if index then
-		table.remove(Notify.toasts, index)
-	end
-	if not toast.Parent then
-		return
-	end
-	UI.tween(toast, { GroupTransparency = 1 }, 0.18)
-	Janitor.delay(Prefs.reduceMotion and 0 or 0.2, function()
-		toast:Destroy()
-	end)
-end
-
-function Notify.clear()
-	for i = #Notify.toasts, 1, -1 do
-		Notify.remove(Notify.toasts[i])
-	end
-end
-
-function Notify.show(kind, text, title)
-	if not Prefs.notifications or not Notify.container then
-		return
-	end
-	local roles = { info = "accent", success = "success", warning = "warning", error = "danger" }
-	local role = roles[kind] or "accent"
-	while #Notify.toasts >= Prefs.notifyLimit do
-		Notify.remove(Notify.toasts[1])
-	end
-	local toast = UI.new("CanvasGroup", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		GroupTransparency = 1,
-		Parent = Notify.container,
-	})
-	Theme.bind(toast, "BackgroundColor3", "surface2")
-	UI.corner(toast, 0.8)
-	UI.stroke(toast, role, 1)
-	local body = UI.new("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Parent = toast,
-	})
-	UI.padding(body, 14, 10)
-	UI.list(body, 2)
-	if title and title ~= "" then
-		UI.label(body, title, 13, role, "bold", { LayoutOrder = 1 })
-	end
-	UI.label(body, tostring(text), 13, "text", "regular", { LayoutOrder = 2 })
-	local tap = UI.new("TextButton", {
-		Text = "",
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 5,
-		Parent = toast,
-	})
-	tap.Activated:Connect(function()
-		Notify.remove(toast)
-	end)
-	table.insert(Notify.toasts, toast)
-	UI.tween(toast, { GroupTransparency = 0 }, 0.18)
-	Janitor.delay(Prefs.notifySeconds, function()
-		if toast.Parent then
-			Notify.remove(toast)
-		end
-	end)
-end
-
-Registry.list = {}
-Registry.byName = {}
-Registry.categoryOrder = {}
-Registry.categoryCounts = {}
-Registry.favorites = {}
-Registry.userAliases = {}
-Registry.binds = {}
-Registry.define = {}
-
-function Util.normalizeKey(text)
-	return (text:lower():gsub("[%s%-_]", ""))
-end
-
-function Util.resolveBool(value, current)
-	if value == nil or value == "toggle" then
-		return not current
-	end
-	return value
-end
-
-function Registry.buildUsage(def)
-	local parts = { def.Name }
-	for _, spec in ipairs(def.Args) do
-		local label = spec[1]
-		if spec[2] == "enum" and spec.opts and #spec.opts <= 6 then
-			label = table.concat(spec.opts, "|")
-		end
-		table.insert(parts, spec.opt and ("[" .. label .. "]") or ("<" .. label .. ">"))
-	end
-	return table.concat(parts, " ")
-end
-
-function Registry.add(def)
-	def.Aliases = def.Aliases or {}
-	def.Args = def.Args or {}
-	def.Usage = def.Usage or Registry.buildUsage(def)
-	local names = { def.Name }
-	for _, alias in ipairs(def.Aliases) do
-		table.insert(names, alias)
-	end
-	for _, name in ipairs(names) do
-		if Registry.byName[name:lower()] then
-			warn("[Fxield] Duplicate command name or alias ignored: " .. name)
-			return
-		end
-	end
-	for _, name in ipairs(names) do
-		Registry.byName[name:lower()] = def
-	end
-	table.insert(Registry.list, def)
-	if not Registry.categoryCounts[def.Category] then
-		Registry.categoryCounts[def.Category] = 0
-		table.insert(Registry.categoryOrder, def.Category)
-	end
-	Registry.categoryCounts[def.Category] += 1
-end
-
-function Registry.addUnavailable(name, description, usage, reason)
-	Registry.add({
-		Name = name,
-		Category = "Needs server",
-		Description = description,
-		Usage = usage,
-		Unavailable = reason,
-		Run = function()
-			return false, reason
-		end,
-	})
-end
-
-function Registry.find(name)
-	if type(name) ~= "string" then
-		return nil
-	end
-	return Registry.byName[name:lower()]
-end
-
-function Registry.available()
-	local count = 0
-	for _, def in ipairs(Registry.list) do
-		if not def.Unavailable then
-			count += 1
-		end
-	end
-	return count
-end
-
-function Registry.convert(spec, raw)
-	local kind = spec[2]
-	if kind == "number" or kind == "integer" then
-		local n = tonumber(raw)
-		if not Util.isFinite(n) then
-			return false, "expected a number."
-		end
-		if kind == "integer" and n % 1 ~= 0 then
-			return false, "expected a whole number."
-		end
-		if spec.min and n < spec.min then
-			return false, ("must be at least %s."):format(tostring(spec.min))
-		end
-		if spec.max and n > spec.max then
-			return false, ("must be at most %s."):format(tostring(spec.max))
-		end
-		return true, n
-	elseif kind == "bool" then
-		if raw:lower() == "toggle" then
-			return true, "toggle"
-		end
-		local value = Util.parseBool(raw)
-		if value == nil then
-			return false, "use on, off or toggle."
-		end
-		return true, value
-	elseif kind == "enum" then
-		local wanted = Util.normalizeKey(raw)
-		for _, option in ipairs(spec.opts) do
-			if Util.normalizeKey(option) == wanted then
-				return true, option
-			end
-		end
-		return false, "choose one of: " .. table.concat(spec.opts, ", ") .. "."
-	elseif kind == "string" then
-		if #raw > (spec.max or 64) then
-			return false, "that is too long."
-		end
-		return true, raw
-	elseif kind == "text" then
-		if #raw > (spec.max or 240) then
-			return false, ("that is too long (maximum %d characters)."):format(spec.max or 240)
-		end
-		return true, raw
-	elseif kind == "player" then
-		local matches = Session.findPlayers(raw)
-		if #matches == 0 then
-			return false, ("no player matches '%s'."):format(raw)
-		elseif #matches > 1 then
-			return false, ("'%s' matches several players; be more specific."):format(raw)
-		end
-		return true, matches[1]
-	elseif kind == "key" then
-		local wanted = raw:lower()
-		for _, item in ipairs(Enum.KeyCode:GetEnumItems()) do
-			if item ~= Enum.KeyCode.Unknown and item.Name:lower() == wanted then
-				return true, item.Name
-			end
-		end
-		return false, "unknown key name (examples: F5, RightControl, Q)."
-	elseif kind == "color" then
-		local color, hex = Util.parseHex(raw)
-		if not color then
-			return false, "expected a hex color such as #8B5CF6."
-		end
-		return true, hex
-	end
-	return false, "unsupported argument type."
-end
-
-function Registry.parseArgs(def, tokens)
-	local values = {}
-	local index = 2
-	for _, spec in ipairs(def.Args) do
-		local token = tokens[index]
-		if token == nil then
-			if not spec.opt then
-				return nil, ("Missing <%s>. Usage: %s"):format(spec[1], def.Usage)
-			end
-			break
-		end
-		local raw = token
-		if spec[2] == "text" then
-			raw = table.concat(tokens, " ", index)
-			index = #tokens + 1
-		else
-			index += 1
-		end
-		local ok, value = Registry.convert(spec, raw)
-		if not ok then
-			return nil, ("<%s>: %s"):format(spec[1], value)
-		end
-		values[spec[1]] = value
-	end
-	if tokens[index] ~= nil then
-		return nil, "Too many arguments. Usage: " .. def.Usage
-	end
-	return values
-end
-
-function Registry.toggleFavorite(name, state)
-	local def = Registry.find(name)
-	if not def then
-		return false
-	end
-	if state == nil then
-		state = not Registry.favorites[def.Name]
-	end
-	Registry.favorites[def.Name] = state or nil
-	if Pages.refreshFavorites then
-		Pages.refreshFavorites()
-	end
-	return state
-end
-
-function Registry.describe(def)
-	local lines = { def.Name .. " - " .. def.Description, "Usage: " .. def.Usage }
-	if #def.Aliases > 0 then
-		table.insert(lines, "Aliases: " .. table.concat(def.Aliases, ", "))
-	end
-	table.insert(lines, "Category: " .. def.Category)
-	if def.Unavailable then
-		table.insert(lines, "Unavailable: " .. def.Unavailable)
-	end
-	return table.concat(lines, "\n")
-end
-
-Console.history = {}
-Console.buffer = {}
-Console.output = nil
-
-function Console.print(text, kind)
-	kind = kind or "output"
-	table.insert(Console.buffer, { text = tostring(text), kind = kind })
-	while #Console.buffer > Config.MaxOutputLines do
-		table.remove(Console.buffer, 1)
-	end
-	if Pages.appendOutput then
-		Pages.appendOutput(tostring(text), kind)
-	end
-end
-
-function Console.feedback(kind, text)
-	local homeVisible = App.windowVisible and Pages.current == "Home"
-	if not homeVisible then
-		Notify.show(kind, string.sub(text, 1, 220))
-	end
-end
-
-function Console.fail(text)
-	Console.print(text, "error")
-	Console.feedback("error", text)
-	return false
-end
-
-function Console.pushHistory(line)
-	if Console.history[#Console.history] ~= line then
-		table.insert(Console.history, line)
-	end
-	while #Console.history > Prefs.historySize do
-		table.remove(Console.history, 1)
-	end
-end
-
-function Console.didYouMean(word)
-	local lowered = word:lower()
-	local scored = {}
-	for _, def in ipairs(Registry.list) do
-		local best = Util.distance(lowered, def.Name)
-		if Util.startsWith(def.Name, lowered) then
-			best = 0
-		end
-		if best <= 2 then
-			table.insert(scored, { def = def, score = best })
-		end
-	end
-	table.sort(scored, function(a, b)
-		if a.score ~= b.score then
-			return a.score < b.score
-		end
-		return a.def.Name < b.def.Name
-	end)
-	local names = {}
-	for i = 1, math.min(4, #scored) do
-		table.insert(names, scored[i].def.Name)
-	end
-	return names
-end
-
-function Console.execute(rawLine, source)
-	local line = Util.trim(rawLine or "")
-	if line == "" then
-		return false
-	end
-	if #line > 300 then
-		return Console.fail("That line is too long (300 characters maximum).")
-	end
-	if source == "user" then
-		Console.pushHistory(line)
-	end
-	Console.print("> " .. line, "echo")
-
-	local prefix = Prefs.prefix
-	if prefix ~= "" and Util.startsWith(line, prefix) then
-		line = Util.trim(line:sub(#prefix + 1))
-	end
-	local tokens, tokenError = Util.tokenize(line)
-	if not tokens then
-		return Console.fail(tokenError)
-	end
-	if #tokens == 0 then
-		return Console.fail("Type a command. Try 'help'.")
-	end
-
-	local depth = 0
-	while Registry.userAliases[tokens[1]:lower()] and depth < 5 do
-		local expanded = Util.tokenize(Registry.userAliases[tokens[1]:lower()])
-		if not expanded or #expanded == 0 then
-			break
-		end
-		for i = 2, #tokens do
-			table.insert(expanded, tokens[i])
-		end
-		tokens = expanded
-		depth += 1
-	end
-
-	local def = Registry.find(tokens[1])
-	if not def then
-		local suggestions = Console.didYouMean(tokens[1])
-		local text = ("Unknown command '%s'."):format(tokens[1]:sub(1, 30))
-		if #suggestions > 0 then
-			text ..= " Did you mean: " .. table.concat(suggestions, ", ") .. "?"
-		else
-			text ..= " Try 'commands' or 'search <text>'."
-		end
-		return Console.fail(text)
-	end
-	if def.Unavailable then
-		Console.print("Unavailable: " .. def.Unavailable, "warning")
-		Console.feedback("warning", "Unavailable: this needs an authorized server API.")
-		return false
-	end
-
-	local values, argError = Registry.parseArgs(def, tokens)
-	if not values then
-		return Console.fail(argError)
-	end
-
-	local ok, first, second = pcall(def.Run, { def = def, source = source }, values)
-	if not ok then
-		warn("[Fxield] Command '" .. def.Name .. "' errored: " .. tostring(first))
-		return Console.fail("The command hit an unexpected error and was stopped. Details are in the Output window.")
-	end
-	if first == false then
-		return Console.fail(second or "The command did not complete.")
-	end
-	local message = type(first) == "string" and first or (type(second) == "string" and second or "Done.")
-	Console.print(message, "output")
-	Console.feedback("success", message)
-	return true
-end
-
-function Console.argHint(def, argIndex)
-	local spec = def.Args[argIndex]
-	if not spec then
-		return "Usage: " .. def.Usage
-	end
-	local detail = spec[2]
-	if spec[2] == "enum" and spec.opts then
-		detail = table.concat(spec.opts, " | ")
-	elseif spec.min and spec.max then
-		detail = ("%s %s to %s"):format(spec[2], tostring(spec.min), tostring(spec.max))
-	end
-	return ("%s: <%s> %s%s"):format(def.Name, spec[1], detail, spec.opt and " (optional)" or "")
-end
-
-function Console.suggest(text)
-	local trimmed = text:gsub("^%s+", "")
-	local prefix = Prefs.prefix
-	if prefix ~= "" and Util.startsWith(trimmed, prefix) then
-		trimmed = trimmed:sub(#prefix + 1)
-	end
-	local first, rest = trimmed:match("^(%S*)(.*)$")
-	if rest ~= "" then
-		local def = Registry.find(first)
-		if def then
-			local count = #Util.words(rest)
-			if rest:match("%s$") then
-				count += 1
-			end
-			return {}, Console.argHint(def, math.max(1, count))
-		end
-		return {}, nil
-	end
-	if first == "" then
-		return {}, nil
-	end
-	local lowered = first:lower()
-	local results, seen = {}, {}
-	for _, def in ipairs(Registry.list) do
-		if Util.startsWith(def.Name, lowered) and not seen[def] then
-			seen[def] = true
-			table.insert(results, def)
-		end
-	end
-	for _, def in ipairs(Registry.list) do
-		if not seen[def] then
-			for _, alias in ipairs(def.Aliases) do
-				if Util.startsWith(alias, lowered) then
-					seen[def] = true
-					table.insert(results, def)
-					break
-				end
-			end
-		end
-	end
-	for _, def in ipairs(Registry.list) do
-		if not seen[def] and def.Name:find(lowered, 1, true) then
-			seen[def] = true
-			table.insert(results, def)
-		end
-	end
-	local limited = {}
-	for i = 1, math.min(4, #results) do
-		table.insert(limited, results[i])
-	end
-	local hint = nil
-	if #limited == 1 and limited[1].Name == lowered then
-		hint = "Usage: " .. limited[1].Usage
-	end
-	return limited, hint
-end
-
-Session.startClock = os.clock()
-
-function Session.camera()
-	return workspace.CurrentCamera
-end
-
-function Session.humanoid()
-	local character = LocalPlayer.Character
-	return character and character:FindFirstChildOfClass("Humanoid")
-end
-
-function Session.root()
-	local character = LocalPlayer.Character
-	return character and character:FindFirstChild("HumanoidRootPart")
-end
-
-function Session.findPlayers(text)
-	local lowered = text:lower()
-	if lowered == "me" then
-		return { LocalPlayer }
-	end
-	local exact, partial = {}, {}
-	for _, player in ipairs(Players:GetPlayers()) do
-		local name, display = player.Name:lower(), player.DisplayName:lower()
-		if name == lowered or display == lowered then
-			table.insert(exact, player)
-		elseif Util.startsWith(name, lowered) or Util.startsWith(display, lowered) then
-			table.insert(partial, player)
-		end
-	end
-	if #exact > 0 then
-		return exact
-	end
-	return partial
-end
-
-function Session.pingMs()
-	local ok, value = pcall(function()
-		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
-	end)
-	if ok and type(value) == "number" then
-		return value
-	end
-	return nil
-end
-
-function Session.platform()
-	local parts = {}
-	if UserInputService.TouchEnabled then
-		table.insert(parts, "touch")
-	end
-	if UserInputService.KeyboardEnabled then
-		table.insert(parts, "keyboard")
-	end
-	if UserInputService.MouseEnabled then
-		table.insert(parts, "mouse")
-	end
-	if UserInputService.GamepadEnabled then
-		table.insert(parts, "gamepad")
-	end
-	if UserInputService.VREnabled then
-		table.insert(parts, "VR")
-	end
-	if GuiService:IsTenFootInterface() then
-		table.insert(parts, "console interface")
-	end
-	if #parts == 0 then
-		return "unknown"
-	end
-	return table.concat(parts, ", ")
-end
-
-function Session.measureFps(seconds, callback)
-	local frames = 0
-	local connection = RunService.Heartbeat:Connect(function()
-		frames += 1
-	end)
-	Janitor.add(connection)
-	Janitor.delay(seconds, function()
-		connection:Disconnect()
-		callback(frames / seconds)
-	end)
-end
-
-function Session.describePlayer(player)
-	local team = player.Team and player.Team.Name or "none"
-	return ("%s (@%s) | id %d | account age %d days | team %s"):format(player.DisplayName, player.Name, player.UserId, player.AccountAge, team)
-end
-
-View.defaults = nil
-
-function View.captureDefaults()
-	local camera = Session.camera()
-	local ok, defaults = pcall(function()
-		return {
-			fov = camera and camera.FieldOfView or 70,
-			zoomMax = LocalPlayer.CameraMaxZoomDistance,
-			zoomMin = LocalPlayer.CameraMinZoomDistance,
-			cameraMode = LocalPlayer.CameraMode,
-			occlusion = LocalPlayer.DevCameraOcclusionMode,
-			mouseLock = LocalPlayer.DevEnableMouseLock,
+	local s = tostring(math.floor(n))
+	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return out
+end
+
+return Util
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Bases.lua
+-- -------------------------------------------------------------------------
+-- Base slots: generation, ownership, trust (permission) list, bounds checks.
+local Players = game:GetService("Players")
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Store = require(script.Parent.Store)
+local Logger = require(script.Parent.Logger)
+
+local Bases = { slots = {}, byOwner = {} }
+Bases.onClaim = nil     -- function(slot, player)    set by Builds
+Bases.onRelease = nil   -- function(slot, player)    set by Builds (runs BEFORE the slot is cleared)
+
+local function makeLabel(part)
+	local gui = Instance.new("SurfaceGui")
+	gui.Name = "FXOwnerLabel"; gui.Face = Enum.NormalId.Top; gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	gui.PixelsPerStud = 20
+	local t = Instance.new("TextLabel")
+	t.Name = "Text"; t.Size = UDim2.fromScale(1, 1); t.BackgroundTransparency = 1
+	t.TextScaled = true; t.Font = Enum.Font.GothamBold; t.TextColor3 = Color3.new(1, 1, 1)
+	t.Text = "Fxield base (free)"
+	t.Parent = gui; gui.Parent = part
+	return t
+end
+
+function Bases.init()
+	local root = workspace:FindFirstChild("FxieldBases")
+	if not root then
+		root = Instance.new("Folder"); root.Name = "FxieldBases"; root.Parent = workspace
+	end
+	local size = Config.BaseSize
+	for i = 1, Config.BaseCount do
+		local part = root:FindFirstChild("Base_" .. i)
+		if not part then
+			part = Instance.new("Part")
+			part.Name = "Base_" .. i
+			part.Size = size
+			part.Anchored = true
+			part.Material = Enum.Material.SmoothPlastic
+			part.Color = Color3.fromRGB(40, 44, 52)
+			local x = (i - 1 - (Config.BaseCount - 1) / 2) * (size.X + Config.BaseSpacing)
+			part.Position = Config.BaseOrigin + Vector3.new(x, 0, 0)
+			part.Parent = root
+		end
+		local folder = root:FindFirstChild("Slot_" .. i)
+		if not folder then folder = Instance.new("Folder"); folder.Name = "Slot_" .. i; folder.Parent = root end
+		local placed = folder:FindFirstChild("Placed") or Instance.new("Folder")
+		placed.Name = "Placed"; placed.Parent = folder
+		local wires = folder:FindFirstChild("Wires") or Instance.new("Folder")
+		wires.Name = "Wires"; wires.Parent = folder
+		local label = part:FindFirstChild("FXOwnerLabel")
+		label = label and label:FindFirstChild("Text") or makeLabel(part)
+		part:SetAttribute("SlotId", i)
+		Bases.slots[i] = {
+			id = i, part = part, folder = folder, placed = placed, wiresFolder = wires, label = label,
+			ownerId = nil, ownerName = nil, items = {}, wires = {}, nextItem = 1, nextWire = 1, itemCount = 0, wireCount = 0,
 		}
-	end)
-	View.defaults = ok and defaults or { fov = 70, zoomMax = 128, zoomMin = 0.5, cameraMode = Enum.CameraMode.Classic, occlusion = Enum.DevCameraOcclusionMode.Zoom, mouseLock = true }
-end
-
-function View.effect(className, name)
-	local existing = Lighting:FindFirstChild(name)
-	if existing and existing:IsA(className) then
-		return existing
 	end
-	local effect = Instance.new(className)
-	effect.Name = name
-	effect.Parent = Lighting
-	Janitor.add(effect)
-	return effect
+	Logger.info("Bases", Config.BaseCount .. " base slots ready")
 end
 
-View.coreTypes = {
-	chat = Enum.CoreGuiType.Chat,
-	playerlist = Enum.CoreGuiType.PlayerList,
-	backpack = Enum.CoreGuiType.Backpack,
-	health = Enum.CoreGuiType.Health,
-	emotes = Enum.CoreGuiType.EmotesMenu,
-	all = Enum.CoreGuiType.All,
-}
+function Bases.slotOf(player) return Bases.byOwner[player.UserId] end
+function Bases.get(id) return Bases.slots[id] end
 
-function Registry.numberPref(name, key, aliases, min, max, description, category)
-	Registry.add({
-		Name = name,
-		Aliases = aliases,
-		Category = category or "Appearance",
-		Description = description,
-		Args = { { "value", "number", opt = true, min = min, max = max } },
-		Run = function(_, a)
-			if a.value == nil then
-				return ("%s is %s (allowed %s to %s)."):format(name, tostring(Prefs[key]), tostring(min), tostring(max))
-			end
-			App.setPref(key, a.value)
-			return ("%s set to %s."):format(name, tostring(a.value))
-		end,
-	})
+function Bases.isTrusted(player, slot)
+	local prof = Store.get(slot.ownerId)
+	return prof ~= nil and prof.Trusted[tostring(player.UserId)] == "build"
 end
 
-function Registry.boolPref(name, key, aliases, category, description)
-	Registry.add({
-		Name = name,
-		Aliases = aliases,
-		Category = category,
-		Description = description,
-		Args = { { "state", "bool", opt = true } },
-		Run = function(_, a)
-			local value = Util.resolveBool(a.state, Prefs[key])
-			App.setPref(key, value)
-			return ("%s is now %s."):format(name, value and "on" or "off")
-		end,
-	})
+function Bases.canBuild(player, slot)
+	return slot ~= nil and slot.ownerId ~= nil and (slot.ownerId == player.UserId or Bases.isTrusted(player, slot))
 end
 
-function Registry.enumPref(name, key, aliases, category, description, options)
-	Registry.add({
-		Name = name,
-		Aliases = aliases,
-		Category = category,
-		Description = description,
-		Args = { { "value", "enum", opt = true, opts = options } },
-		Run = function(_, a)
-			if a.value == nil then
-				return ("%s is %s. Options: %s."):format(name, tostring(Prefs[key]), table.concat(options, ", "))
-			end
-			App.setPref(key, a.value)
-			return ("%s set to %s."):format(name, a.value)
-		end,
-	})
+function Bases.isOwner(player, slot)
+	return slot ~= nil and slot.ownerId == player.UserId
 end
 
-function Registry.define.navigation()
-	local add = Registry.add
-
-	local function pageCommand(name, page, aliases, description)
-		add({
-			Name = name,
-			Aliases = aliases,
-			Category = "Navigation",
-			Description = description,
-			Run = function()
-				App.showWindow()
-				Pages.show(page)
-				return "Opened the " .. page .. " page."
-			end,
-		})
-	end
-
-	pageCommand("home", "Home", { "dashboard" }, "Open the Home page with the command console.")
-	pageCommand("browse", "Commands", { "cmdbrowser" }, "Open the searchable command browser.")
-	pageCommand("settings", "Settings", { "prefs" }, "Open the Settings page.")
-	pageCommand("themespage", "Themes", { "themegallery" }, "Open the Themes page.")
-	pageCommand("helppage", "Help", { "manual" }, "Open the Help page.")
-	pageCommand("playerspage", "Players", { "roster" }, "Open the read-only Players page.")
-
-	add({
-		Name = "page",
-		Category = "Navigation",
-		Description = "Open any page by name.",
-		Args = { { "name", "enum", opts = Pages.names } },
-		Run = function(_, a)
-			App.showWindow()
-			Pages.show(a.name)
-			return "Opened the " .. a.name .. " page."
-		end,
-	})
-	add({
-		Name = "open",
-		Aliases = { "show" },
-		Category = "Navigation",
-		Description = "Show the Fxield window.",
-		Run = function()
-			App.showWindow()
-			return "Fxield is open."
-		end,
-	})
-	add({
-		Name = "close",
-		Aliases = { "hide" },
-		Category = "Navigation",
-		Description = "Hide the window. Reopen it with the launcher button or the toggle key.",
-		Run = function()
-			App.hideWindow()
-			return "Fxield hidden. Use the launcher button or your toggle key to reopen it."
-		end,
-	})
-	add({
-		Name = "minimize",
-		Aliases = { "min" },
-		Category = "Navigation",
-		Description = "Collapse the window to its title bar.",
-		Run = function()
-			App.setMinimized(true)
-			return "Window minimized."
-		end,
-	})
-	add({
-		Name = "restore",
-		Aliases = { "unminimize" },
-		Category = "Navigation",
-		Description = "Restore the window from minimized or maximized.",
-		Run = function()
-			App.showWindow()
-			App.setMaximized(false)
-			App.setMinimized(false)
-			return "Window restored."
-		end,
-	})
-	add({
-		Name = "maximize",
-		Aliases = { "max" },
-		Category = "Navigation",
-		Description = "Fill the screen (inside the safe area), or go back to normal size.",
-		Args = { { "state", "bool", opt = true } },
-		Run = function(_, a)
-			App.showWindow()
-			local value = Util.resolveBool(a.state, App.maximized)
-			App.setMaximized(value)
-			return value and "Window maximized." or "Window returned to normal size."
-		end,
-	})
-	add({
-		Name = "togglewindow",
-		Aliases = { "toggle" },
-		Category = "Navigation",
-		Description = "Show the window if hidden, hide it if shown.",
-		Run = function()
-			App.toggleWindow()
-			return App.windowVisible and "Fxield shown." or "Fxield hidden."
-		end,
-	})
-	add({
-		Name = "center",
-		Category = "Navigation",
-		Description = "Move the window back to the middle of the screen.",
-		Run = function()
-			App.centerWindow()
-			return "Window centered."
-		end,
-	})
-	add({
-		Name = "resetwindow",
-		Category = "Navigation",
-		Description = "Reset window size, position, layout mode and lock.",
-		Run = function()
-			App.resetWindow()
-			return "Window reset."
-		end,
-	})
-	add({
-		Name = "lockwindow",
-		Category = "Navigation",
-		Description = "Stop the window from being dragged.",
-		Run = function()
-			App.setPref("locked", true)
-			return "Window locked in place."
-		end,
-	})
-	add({
-		Name = "unlockwindow",
-		Category = "Navigation",
-		Description = "Allow the window to be dragged again.",
-		Run = function()
-			App.setPref("locked", false)
-			return "Window can be dragged again."
-		end,
-	})
-	add({
-		Name = "windowsize",
-		Category = "Navigation",
-		Description = "Choose a window size preset on wide screens.",
-		Args = { { "size", "enum", opts = { "small", "medium", "large" } } },
-		Run = function(_, a)
-			App.setPref("windowSize", a.size)
-			return "Window size set to " .. a.size .. "."
-		end,
-	})
-	add({
-		Name = "unload",
-		Aliases = { "shutdown", "quit" },
-		Category = "Navigation",
-		Description = "Remove Fxield completely: GUI, connections, timers and visual filters.",
-		Run = function()
-			UI.confirm("Remove Fxield from this session? You will need to rejoin or restart the script to bring it back.", function()
-				App.destroy()
-			end)
-			return "Waiting for your confirmation."
-		end,
-	})
+function Bases.inside(slot, pos)
+	local rel = slot.part.CFrame:PointToObjectSpace(pos)
+	local half = slot.part.Size / 2
+	return math.abs(rel.X) <= half.X and math.abs(rel.Z) <= half.Z
+		and rel.Y >= half.Y - 2 and rel.Y <= half.Y + Config.MaxBuildHeight
 end
 
-function Registry.define.appearance()
-	local add = Registry.add
-
-	add({
-		Name = "theme",
-		Category = "Appearance",
-		Description = "Show or switch the interface theme.",
-		Args = { { "name", "enum", opt = true, opts = Theme.order } },
-		Run = function(_, a)
-			if not a.name then
-				return ("Current theme: %s. Available: %s."):format(Theme.name, table.concat(Theme.order, ", "))
-			end
-			App.setPref("theme", a.name)
-			return "Theme set to " .. a.name .. "."
-		end,
-	})
-	add({
-		Name = "themelist",
-		Category = "Appearance",
-		Description = "List all themes and mark the active one.",
-		Run = function()
-			local lines = {}
-			for _, name in ipairs(Theme.order) do
-				table.insert(lines, (name == Theme.name and "* " or "  ") .. name)
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-	add({
-		Name = "themenext",
-		Category = "Appearance",
-		Description = "Switch to the next theme.",
-		Run = function()
-			return "Theme: " .. Theme.cycle(1)
-		end,
-	})
-	add({
-		Name = "themeprev",
-		Category = "Appearance",
-		Description = "Switch to the previous theme.",
-		Run = function()
-			return "Theme: " .. Theme.cycle(-1)
-		end,
-	})
-	add({
-		Name = "themepreview",
-		Category = "Appearance",
-		Description = "Try a theme without keeping it. Use themeapply or themecancel afterwards.",
-		Args = { { "name", "enum", opts = Theme.order } },
-		Run = function(_, a)
-			Theme.preview(a.name)
-			return "Previewing " .. a.name .. ". Use themeapply to keep it or themecancel to go back."
-		end,
-	})
-	add({
-		Name = "themeapply",
-		Category = "Appearance",
-		Description = "Keep the theme you are previewing.",
-		Run = function()
-			if not Theme.previewName then
-				return false, "No theme is being previewed."
-			end
-			local name = Theme.previewName
-			Theme.commitPreview()
-			return "Theme set to " .. name .. "."
-		end,
-	})
-	add({
-		Name = "themecancel",
-		Category = "Appearance",
-		Description = "Stop previewing and go back to the active theme.",
-		Run = function()
-			if not Theme.previewName then
-				return false, "No theme is being previewed."
-			end
-			Theme.cancelPreview()
-			return "Preview cancelled."
-		end,
-	})
-	add({
-		Name = "themereset",
-		Category = "Appearance",
-		Description = "Back to the default Midnight theme and accent.",
-		Run = function()
-			Theme.cancelPreview()
-			App.setPref("theme", Config.DefaultTheme)
-			App.setPref("accent", "")
-			return "Theme reset to " .. Config.DefaultTheme .. "."
-		end,
-	})
-	add({
-		Name = "accent",
-		Category = "Appearance",
-		Description = "Show or set a custom accent color for the active theme.",
-		Args = { { "hex", "color", opt = true } },
-		Run = function(_, a)
-			if not a.hex then
-				return Prefs.accent == "" and "Using the theme's own accent color." or ("Custom accent: " .. Prefs.accent)
-			end
-			App.setPref("accent", a.hex)
-			return "Accent set to " .. a.hex .. "."
-		end,
-	})
-	add({
-		Name = "accentreset",
-		Category = "Appearance",
-		Description = "Remove the custom accent and use the theme's own.",
-		Run = function()
-			App.setPref("accent", "")
-			return "Accent reset."
-		end,
-	})
-
-	Registry.numberPref("uiscale", "uiScale", { "guiscale", "scale" }, 0.7, 1.6, "Scale the whole interface (0.7 to 1.6).")
-	Registry.numberPref("textscale", "textScale", { "fontscale" }, 0.8, 1.6, "Scale all text (0.8 to 1.6).")
-	Registry.numberPref("transparency", "transparency", { "opacity" }, 0, 0.5, "Make the window background slightly see-through (0 to 0.5).")
-	Registry.numberPref("cornerradius", "cornerRadius", { "rounding" }, 0, 20, "Set how rounded panels and buttons are (0 to 20).")
-	Registry.boolPref("reducemotion", "reduceMotion", { "calm" }, "Appearance", "Turn animations off or on.")
-	Registry.enumPref("compact", "compact", { "layoutmode" }, "Appearance", "Layout mode: auto picks by screen width, always forces the phone layout.", { "auto", "always", "never" })
-	Registry.enumPref("touchtargets", "touchTargets", { "buttonsize" }, "Appearance", "Make buttons and inputs larger for touch.", { "normal", "large" })
-	Registry.enumPref("font", "font", { "typeface" }, "Appearance", "Choose the interface font family.", Style.familyOrder)
-
-	add({
-		Name = "highcontrast",
-		Category = "Appearance",
-		Description = "Switch the High Contrast theme on or off.",
-		Args = { { "state", "bool", opt = true } },
-		Run = function(_, a)
-			local on = Util.resolveBool(a.state, Theme.name == "High Contrast")
-			if on then
-				if Theme.name ~= "High Contrast" then
-					App.previousTheme = Theme.name
-				end
-				App.setPref("theme", "High Contrast")
-				return "High Contrast theme on."
-			end
-			App.setPref("theme", App.previousTheme or Config.DefaultTheme)
-			return "High Contrast theme off."
-		end,
-	})
+function Bases.claim(player, id)
+	if Bases.byOwner[player.UserId] then return false, "you already own a base" end
+	local slot = Bases.slots[id]
+	if not slot then return false, "invalid slot" end
+	if slot.ownerId then return false, "slot taken" end
+	slot.ownerId, slot.ownerName = player.UserId, player.Name
+	Bases.byOwner[player.UserId] = slot
+	slot.part:SetAttribute("OwnerUserId", player.UserId)
+	slot.label.Text = player.DisplayName .. "'s base"
+	Logger.info("Bases", player.Name .. " claimed slot " .. id)
+	if Bases.onClaim then Bases.onClaim(slot, player) end
+	local char = player.Character
+	if char then char:PivotTo(slot.part.CFrame + Vector3.new(0, slot.part.Size.Y / 2 + 6, 0)) end
+	return true, slot
 end
 
-function Registry.define.accessibility()
-	local add = Registry.add
-
-	add({
-		Name = "a11ypreset",
-		Aliases = { "accessibility" },
-		Category = "Accessibility",
-		Description = "Apply a combined accessibility preset.",
-		Args = { { "preset", "enum", opts = { "default", "large", "contrast", "reduced" } } },
-		Run = function(_, a)
-			if a.preset == "default" then
-				App.setPref("textScale", 1)
-				App.setPref("uiScale", 1)
-				App.setPref("touchTargets", "normal")
-				App.setPref("reduceMotion", false)
-				App.setPref("theme", Config.DefaultTheme)
-			elseif a.preset == "large" then
-				App.setPref("textScale", 1.3)
-				App.setPref("uiScale", 1.15)
-				App.setPref("touchTargets", "large")
-			elseif a.preset == "contrast" then
-				App.setPref("theme", "High Contrast")
-				App.setPref("textScale", 1.15)
-				App.setPref("transparency", 0)
-			else
-				App.setPref("reduceMotion", true)
-			end
-			return "Applied the " .. a.preset .. " accessibility preset."
-		end,
-	})
-	Registry.boolPref("tooltips", "tooltips", { "hints" }, "Accessibility", "Show hover tooltips on desktop.")
-	Registry.boolPref("autocomplete", "autocomplete", { "suggestions" }, "Accessibility", "Show command suggestions while you type.")
-
-	add({
-		Name = "togglekey",
-		Category = "Accessibility",
-		Description = "Show or change the keyboard key that opens and hides Fxield.",
-		Args = { { "key", "key", opt = true } },
-		Run = function(_, a)
-			if not a.key then
-				return "The toggle key is " .. Prefs.toggleKey .. "."
-			end
-			if Registry.binds[a.key] then
-				return false, a.key .. " is already used by a bind. Use unbind first."
-			end
-			App.setPref("toggleKey", a.key)
-			return "Toggle key set to " .. a.key .. "."
-		end,
-	})
-	add({
-		Name = "prefix",
-		Category = "Accessibility",
-		Description = "Show or change the optional command prefix (up to 3 characters, or none).",
-		Args = { { "value", "string", opt = true, max = 3 } },
-		Run = function(_, a)
-			if not a.value then
-				return Prefs.prefix == "" and "No prefix is set." or ("The prefix is " .. Prefs.prefix)
-			end
-			if a.value:lower() == "none" then
-				App.setPref("prefix", "")
-				return "Prefix removed."
-			end
-			App.setPref("prefix", a.value)
-			return "Prefix set to " .. a.value
-		end,
-	})
-	add({
-		Name = "bind",
-		Category = "Accessibility",
-		Description = "Run a command when you press a key (while no text box is focused).",
-		Args = { { "key", "key" }, { "command", "text", max = 120 } },
-		Run = function(_, a)
-			if a.key == Prefs.toggleKey then
-				return false, a.key .. " is the toggle key. Pick another key."
-			end
-			local count = 0
-			for _ in pairs(Registry.binds) do
-				count += 1
-			end
-			if count >= 20 and not Registry.binds[a.key] then
-				return false, "You can have at most 20 binds."
-			end
-			local first = Util.words(a.command)[1]
-			if not first or not (Registry.find(first) or Registry.userAliases[first:lower()]) then
-				return false, "'" .. tostring(first) .. "' is not a known command."
-			end
-			Registry.binds[a.key] = a.command
-			return ("%s now runs: %s"):format(a.key, a.command)
-		end,
-	})
-	add({
-		Name = "unbind",
-		Category = "Accessibility",
-		Description = "Remove the command bound to a key.",
-		Args = { { "key", "key" } },
-		Run = function(_, a)
-			if not Registry.binds[a.key] then
-				return false, a.key .. " has no bind."
-			end
-			Registry.binds[a.key] = nil
-			return "Removed the bind on " .. a.key .. "."
-		end,
-	})
-	add({
-		Name = "binds",
-		Category = "Accessibility",
-		Description = "List your key binds.",
-		Run = function()
-			local lines = {}
-			for key, command in pairs(Registry.binds) do
-				table.insert(lines, key .. " -> " .. command)
-			end
-			table.sort(lines)
-			return #lines > 0 and table.concat(lines, "\n") or "No binds yet. Try: bind F5 fps"
-		end,
-	})
-	add({
-		Name = "clearbinds",
-		Category = "Accessibility",
-		Description = "Remove every key bind.",
-		Run = function()
-			table.clear(Registry.binds)
-			return "All binds removed."
-		end,
-	})
-	add({
-		Name = "alias",
-		Category = "Accessibility",
-		Description = "Create your own short name for a command line.",
-		Args = { { "name", "string", max = 24 }, { "command", "text", max = 120 } },
-		Run = function(_, a)
-			if not a.name:match("^[%w_]+$") then
-				return false, "Alias names may only use letters, numbers and underscores."
-			end
-			if Registry.byName[a.name:lower()] then
-				return false, a.name .. " is already a command or alias name."
-			end
-			local count = 0
-			for _ in pairs(Registry.userAliases) do
-				count += 1
-			end
-			if count >= 30 and not Registry.userAliases[a.name:lower()] then
-				return false, "You can have at most 30 aliases."
-			end
-			local first = Util.words(a.command)[1]
-			if not first or not Registry.find(first) then
-				return false, "The alias must start with a real command."
-			end
-			Registry.userAliases[a.name:lower()] = a.command
-			return ("%s now runs: %s"):format(a.name, a.command)
-		end,
-	})
-	add({
-		Name = "unalias",
-		Category = "Accessibility",
-		Description = "Delete one of your aliases.",
-		Args = { { "name", "string", max = 24 } },
-		Run = function(_, a)
-			if not Registry.userAliases[a.name:lower()] then
-				return false, "You have no alias called " .. a.name .. "."
-			end
-			Registry.userAliases[a.name:lower()] = nil
-			return "Alias removed."
-		end,
-	})
-	add({
-		Name = "aliases",
-		Category = "Accessibility",
-		Description = "List your aliases.",
-		Run = function()
-			local lines = {}
-			for name, command in pairs(Registry.userAliases) do
-				table.insert(lines, name .. " -> " .. command)
-			end
-			table.sort(lines)
-			return #lines > 0 and table.concat(lines, "\n") or "No aliases yet. Try: alias sp \"playerinfo me\""
-		end,
-	})
-	add({
-		Name = "clearaliases",
-		Category = "Accessibility",
-		Description = "Delete every alias.",
-		Run = function()
-			table.clear(Registry.userAliases)
-			return "All aliases removed."
-		end,
-	})
-end
-
-function Registry.define.console()
-	local add = Registry.add
-
-	add({
-		Name = "help",
-		Aliases = { "?" },
-		Category = "Console",
-		Description = "Show a short guide, or details for one command.",
-		Args = { { "command", "string", opt = true } },
-		Run = function(_, a)
-			if not a.command then
-				return table.concat({
-					("Fxield %s runs only on your device."):format(Config.Version),
-					"Type a command and press Enter or Run. Quotes group words, for example: notify \"hello there\".",
-					"Useful: commands (all names), search <text>, category <name>, help <command>, theme <name>.",
-					"Actions that change the shared game need an authorized server API and are listed as 'Needs server'.",
-				}, "\n")
-			end
-			local def = Registry.find(a.command)
-			if not def then
-				local suggestions = Console.didYouMean(a.command)
-				return false, "No command called '" .. a.command .. "'." .. (#suggestions > 0 and (" Did you mean: " .. table.concat(suggestions, ", ") .. "?") or "")
-			end
-			return Registry.describe(def)
-		end,
-	})
-	add({
-		Name = "commands",
-		Aliases = { "cmds" },
-		Category = "Console",
-		Description = "List every command name, grouped by category.",
-		Run = function()
-			local lines = {}
-			for _, category in ipairs(Registry.categoryOrder) do
-				local names = {}
-				for _, def in ipairs(Registry.list) do
-					if def.Category == category then
-						table.insert(names, def.Name)
-					end
-				end
-				table.insert(lines, category .. ": " .. table.concat(names, ", "))
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-	add({
-		Name = "search",
-		Aliases = { "find" },
-		Category = "Console",
-		Description = "Search command names, aliases, categories and descriptions.",
-		Args = { { "text", "text", max = 60 } },
-		Run = function(_, a)
-			local needle = a.text:lower()
-			local lines = {}
-			for _, def in ipairs(Registry.list) do
-				local haystack = (def.Name .. " " .. table.concat(def.Aliases, " ") .. " " .. def.Category .. " " .. def.Description):lower()
-				if haystack:find(needle, 1, true) then
-					table.insert(lines, def.Name .. " - " .. def.Description)
-					if #lines >= 25 then
-						table.insert(lines, "(showing the first 25 matches)")
-						break
-					end
-				end
-			end
-			if #lines == 0 then
-				return false, "Nothing matches '" .. a.text .. "'."
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-	add({
-		Name = "categories",
-		Category = "Console",
-		Description = "List command categories with how many commands each has.",
-		Run = function()
-			local lines = {}
-			for _, category in ipairs(Registry.categoryOrder) do
-				table.insert(lines, ("%s (%d)"):format(category, Registry.categoryCounts[category]))
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-	add({
-		Name = "category",
-		Category = "Console",
-		Description = "Show every command in one category with its description.",
-		Args = { { "name", "string" } },
-		Run = function(_, a)
-			local wanted = Util.normalizeKey(a.name)
-			local lines = {}
-			for _, def in ipairs(Registry.list) do
-				if Util.normalizeKey(def.Category) == wanted then
-					table.insert(lines, def.Name .. " - " .. def.Description)
-				end
-			end
-			if #lines == 0 then
-				return false, "No category called '" .. a.name .. "'. Try: categories"
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-	add({
-		Name = "count",
-		Category = "Console",
-		Description = "Count registered commands and how many work on this device.",
-		Run = function()
-			local total = #Registry.list
-			local available = Registry.available()
-			return ("%d commands registered: %d work on this device, %d need an authorized server API."):format(total, available, total - available)
-		end,
-	})
-	add({
-		Name = "unavailable",
-		Category = "Console",
-		Description = "List the commands that are disabled and why.",
-		Run = function()
-			local names = {}
-			local reason
-			for _, def in ipairs(Registry.list) do
-				if def.Unavailable then
-					table.insert(names, def.Name)
-					reason = reason or def.Unavailable
-				end
-			end
-			return table.concat(names, ", ") .. "\n" .. tostring(reason)
-		end,
-	})
-	add({
-		Name = "history",
-		Category = "Console",
-		Description = "Show your most recent commands (up and down arrows also browse them).",
-		Run = function()
-			if #Console.history == 0 then
-				return "History is empty."
-			end
-			local lines = {}
-			for i = math.max(1, #Console.history - 19), #Console.history do
-				table.insert(lines, ("%d. %s"):format(i, Console.history[i]))
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-	add({
-		Name = "clearhistory",
-		Category = "Console",
-		Description = "Forget your command history.",
-		Run = function()
-			table.clear(Console.history)
-			return "History cleared."
-		end,
-	})
-	add({
-		Name = "run",
-		Category = "Console",
-		Description = "Run a numbered entry from your history again.",
-		Args = { { "number", "integer", min = 1 } },
-		Run = function(ctx, a)
-			local line = Console.history[a.number]
-			if not line then
-				return false, "There is no history entry " .. a.number .. "."
-			end
-			local first = Util.words(line)[1] or ""
-			if first:lower() == "run" or first:lower() == "repeat" then
-				return false, "That entry would only repeat itself."
-			end
-			Console.execute(line, "history")
-			return "Ran: " .. line
-		end,
-	})
-	add({
-		Name = "repeat",
-		Aliases = { "again" },
-		Category = "Console",
-		Description = "Run your previous command again.",
-		Run = function()
-			local line = Console.history[#Console.history - 1]
-			if not line then
-				return false, "There is no earlier command to repeat."
-			end
-			local first = Util.words(line)[1] or ""
-			if first:lower() == "run" or first:lower() == "repeat" or first:lower() == "again" then
-				return false, "The previous command cannot be repeated."
-			end
-			Console.execute(line, "history")
-			return "Repeated: " .. line
-		end,
-	})
-	add({
-		Name = "historysize",
-		Category = "Console",
-		Description = "Set how many commands history keeps (5 to 200).",
-		Args = { { "count", "integer", opt = true, min = 5, max = 200 } },
-		Run = function(_, a)
-			if not a.count then
-				return "History keeps " .. Prefs.historySize .. " commands."
-			end
-			App.setPref("historySize", a.count)
-			while #Console.history > a.count do
-				table.remove(Console.history, 1)
-			end
-			return "History size set to " .. a.count .. "."
-		end,
-	})
-	add({
-		Name = "fav",
-		Aliases = { "star" },
-		Category = "Console",
-		Description = "Add a command to your favorites.",
-		Args = { { "command", "string" } },
-		Run = function(_, a)
-			local def = Registry.find(a.command)
-			if not def then
-				return false, "No command called '" .. a.command .. "'."
-			end
-			Registry.toggleFavorite(def.Name, true)
-			return def.Name .. " added to favorites."
-		end,
-	})
-	add({
-		Name = "unfav",
-		Aliases = { "unstar" },
-		Category = "Console",
-		Description = "Remove a command from your favorites.",
-		Args = { { "command", "string" } },
-		Run = function(_, a)
-			local def = Registry.find(a.command)
-			if not def or not Registry.favorites[def.Name] then
-				return false, "That command is not in your favorites."
-			end
-			Registry.toggleFavorite(def.Name, false)
-			return def.Name .. " removed from favorites."
-		end,
-	})
-	add({
-		Name = "favorites",
-		Aliases = { "favs" },
-		Category = "Console",
-		Description = "List your favorite commands.",
-		Run = function()
-			local names = {}
-			for name in pairs(Registry.favorites) do
-				table.insert(names, name)
-			end
-			table.sort(names)
-			return #names > 0 and table.concat(names, ", ") or "No favorites yet. Use fav <command> or tap the star in the browser."
-		end,
-	})
-	add({
-		Name = "clearfavorites",
-		Category = "Console",
-		Description = "Remove every favorite.",
-		Run = function()
-			table.clear(Registry.favorites)
-			Pages.refreshFavorites()
-			return "Favorites cleared."
-		end,
-	})
-	add({
-		Name = "clear",
-		Aliases = { "cls" },
-		Category = "Console",
-		Description = "Clear the console output on the Home page.",
-		Run = function()
-			table.clear(Console.buffer)
-			Pages.clearOutput()
-			return nil
-		end,
-	})
-end
-
-function Registry.define.notifications()
-	local add = Registry.add
-
-	local function toastCommand(name, kind, description)
-		add({
-			Name = name,
-			Category = "Notifications",
-			Description = description,
-			Args = { { "text", "text", max = 160 } },
-			Run = function(_, a)
-				if not Prefs.notifications then
-					return false, "Notifications are muted. Use: notifications on"
-				end
-				Notify.show(kind, a.text)
-				return "Notification shown."
-			end,
-		})
-	end
-
-	toastCommand("notify", "info", "Show a local notification on your own screen.")
-	toastCommand("notifysuccess", "success", "Show a green success notification locally.")
-	toastCommand("notifywarn", "warning", "Show an amber warning notification locally.")
-	toastCommand("notifyerror", "error", "Show a red error notification locally.")
-	Registry.boolPref("notifications", "notifications", { "toasts" }, "Notifications", "Turn local notifications on or off.")
-	Registry.numberPref("notifyduration", "notifySeconds", {}, 1, 30, "How long notifications stay (1 to 30 seconds).", "Notifications")
-	Registry.numberPref("notifylimit", "notifyLimit", {}, 1, 8, "How many notifications can show at once (1 to 8).", "Notifications")
-	Registry.enumPref("notifyposition", "notifyPosition", {}, "Notifications", "Where notifications appear.", { "topright", "topleft", "bottom" })
-	add({
-		Name = "clearnotifications",
-		Aliases = { "dismissall" },
-		Category = "Notifications",
-		Description = "Dismiss every notification on screen.",
-		Run = function()
-			Notify.clear()
-			return "Notifications cleared."
-		end,
-	})
-end
-
-Session.timers = {}
-Session.nextTimer = 0
-Session.stopwatch = { running = false, started = 0, elapsed = 0, laps = {} }
-
-Util.units = {
-	length = { mm = 0.001, cm = 0.01, m = 1, km = 1000, ["in"] = 0.0254, ft = 0.3048, yd = 0.9144, mi = 1609.344, stud = 0.28, studs = 0.28 },
-	mass = { mg = 0.000001, g = 0.001, kg = 1, oz = 0.028349523125, lb = 0.45359237 },
-	time = { ms = 0.001, s = 1, sec = 1, min = 60, h = 3600, d = 86400 },
-}
-
-function Util.convertUnits(value, from, to)
-	from, to = from:lower(), to:lower()
-	local temperature = { c = true, f = true, k = true }
-	if temperature[from] and temperature[to] then
-		local celsius = value
-		if from == "f" then
-			celsius = (value - 32) * 5 / 9
-		elseif from == "k" then
-			celsius = value - 273.15
-		end
-		if to == "f" then
-			return celsius * 9 / 5 + 32
-		elseif to == "k" then
-			return celsius + 273.15
-		end
-		return celsius
-	end
-	for _, table_ in pairs(Util.units) do
-		if table_[from] and table_[to] then
-			return value * table_[from] / table_[to]
-		end
-	end
-	return nil
-end
-
-function Util.parseNumbers(text)
-	local numbers = {}
-	for word in text:gmatch("[^%s,]+") do
-		local n = tonumber(word)
-		if not Util.isFinite(n) then
-			return nil, "'" .. word .. "' is not a number."
-		end
-		table.insert(numbers, n)
-		if #numbers > 200 then
-			return nil, "Use at most 200 numbers."
-		end
-	end
-	if #numbers == 0 then
-		return nil, "Give at least one number."
-	end
-	return numbers
-end
-
-function Util.gcd(a, b)
-	a, b = math.abs(a), math.abs(b)
-	while b ~= 0 do
-		a, b = b, a % b
-	end
-	return a
-end
-
-function Util.toBinary(n)
-	if n == 0 then
-		return "0"
-	end
-	local bits = {}
-	while n > 0 do
-		table.insert(bits, 1, tostring(n % 2))
-		n = n // 2
-	end
-	return table.concat(bits)
-end
-
-function Session.timerCount()
-	local count = 0
-	for _ in pairs(Session.timers) do
-		count += 1
-	end
-	return count
-end
-
-function Registry.define.session()
-	local add = Registry.add
-
-	add({
-		Name = "me",
-		Category = "Player",
-		Description = "Show your own account details (read-only).",
-		Run = function()
-			return Session.describePlayer(LocalPlayer)
-		end,
-	})
-	add({
-		Name = "membership",
-		Category = "Player",
-		Description = "Show your Roblox membership type.",
-		Run = function()
-			local ok, value = pcall(function()
-				return LocalPlayer.MembershipType.Name
-			end)
-			return ok and ("Membership: " .. value) or false, "Membership information is not available."
-		end,
-	})
-	add({
-		Name = "platform",
-		Category = "Player",
-		Description = "Show which input devices this device reports.",
-		Run = function()
-			return "Input devices: " .. Session.platform()
-		end,
-	})
-	add({
-		Name = "lastinput",
-		Category = "Player",
-		Description = "Show the kind of input you used most recently.",
-		Run = function()
-			return "Last input type: " .. UserInputService:GetLastInputType().Name
-		end,
-	})
-	add({
-		Name = "locale",
-		Category = "Player",
-		Description = "Show Roblox and system language settings.",
-		Run = function()
-			return ("Roblox locale: %s | System locale: %s"):format(LocalizationService.RobloxLocaleId, LocalizationService.SystemLocaleId)
-		end,
-	})
-	add({
-		Name = "ping",
-		Category = "Player",
-		Description = "Show your current network ping to the server.",
-		Run = function()
-			local ms = Session.pingMs()
-			if not ms then
-				return false, "Ping is not available right now."
-			end
-			return ("Ping: %.0f ms"):format(ms)
-		end,
-	})
-	add({
-		Name = "fps",
-		Category = "Player",
-		Description = "Measure your frame rate for one second.",
-		Run = function()
-			Session.measureFps(1, function(value)
-				local text = ("Frame rate: %.0f FPS (measured over 1 second)."):format(value)
-				Console.print(text, "output")
-				Console.feedback("info", text)
-			end)
-			return "Measuring for one second..."
-		end,
-	})
-	add({
-		Name = "memory",
-		Category = "Player",
-		Description = "Show client memory use reported by Roblox.",
-		Run = function()
-			local ok, value = pcall(function()
-				return Stats:GetTotalMemoryUsageMb()
-			end)
-			if not ok then
-				return false, "Memory statistics are not available."
-			end
-			return ("Client memory: %.0f MB"):format(value)
-		end,
-	})
-	add({
-		Name = "playercount",
-		Category = "Player",
-		Description = "Show how many players are in this server.",
-		Run = function()
-			return ("%d of %d players"):format(#Players:GetPlayers(), Players.MaxPlayers)
-		end,
-	})
-	add({
-		Name = "players",
-		Category = "Player",
-		Description = "List the players in this server (read-only).",
-		Run = function()
-			local names = {}
-			for _, player in ipairs(Players:GetPlayers()) do
-				table.insert(names, player.DisplayName == player.Name and player.Name or (player.DisplayName .. " (@" .. player.Name .. ")"))
-				if #names >= 40 then
-					table.insert(names, "...")
-					break
-				end
-			end
-			return table.concat(names, "\n")
-		end,
-	})
-	add({
-		Name = "playerinfo",
-		Aliases = { "pinfo" },
-		Category = "Player",
-		Description = "Show public details for one player (read-only).",
-		Args = { { "player", "player" } },
-		Run = function(_, a)
-			if a.player.Parent == nil then
-				return false, "That player already left."
-			end
-			return Session.describePlayer(a.player)
-		end,
-	})
-	add({
-		Name = "findplayer",
-		Category = "Player",
-		Description = "Find players whose name starts with some text.",
-		Args = { { "text", "string" } },
-		Run = function(_, a)
-			local matches = Session.findPlayers(a.text)
-			if #matches == 0 then
-				return false, "No player matches '" .. a.text .. "'."
-			end
-			local names = {}
-			for _, player in ipairs(matches) do
-				table.insert(names, player.Name)
-			end
-			return table.concat(names, ", ")
-		end,
-	})
-	add({
-		Name = "placeid",
-		Category = "Player",
-		Description = "Show this place's PlaceId.",
-		Run = function()
-			return "PlaceId: " .. game.PlaceId
-		end,
-	})
-	add({
-		Name = "gameid",
-		Category = "Player",
-		Description = "Show this experience's GameId.",
-		Run = function()
-			return "GameId: " .. game.GameId
-		end,
-	})
-	add({
-		Name = "jobid",
-		Category = "Player",
-		Description = "Show the JobId of this server instance.",
-		Run = function()
-			return "JobId: " .. (game.JobId == "" and "(empty in Studio)" or game.JobId)
-		end,
-	})
-	add({
-		Name = "placeversion",
-		Category = "Player",
-		Description = "Show the published version of this place.",
-		Run = function()
-			return "Place version: " .. game.PlaceVersion
-		end,
-	})
-	add({
-		Name = "placename",
-		Category = "Player",
-		Description = "Look up this place's name from Roblox.",
-		Run = function()
-			task.spawn(function()
-				local ok, info = pcall(function()
-					return MarketplaceService:GetProductInfo(game.PlaceId)
-				end)
-				if ok and info and info.Name then
-					Console.print("Place name: " .. info.Name, "output")
-				else
-					Console.print("Could not look up the place name (the place may be unpublished).", "warning")
-				end
-			end)
-			return "Looking up the place name..."
-		end,
-	})
-	add({
-		Name = "servertype",
-		Category = "Player",
-		Description = "Say whether this is a standard, private or reserved server.",
-		Run = function()
-			if game.PrivateServerId == "" then
-				return "Standard public server."
-			elseif game.PrivateServerOwnerId ~= 0 then
-				return "Private (VIP) server."
-			end
-			return "Reserved server."
-		end,
-	})
-	add({
-		Name = "servertime",
-		Category = "Player",
-		Description = "Show how long this server has been running (as seen by your client).",
-		Run = function()
-			return "Server time: " .. Util.formatDuration(workspace.DistributedGameTime)
-		end,
-	})
-	add({
-		Name = "sessiontime",
-		Category = "Player",
-		Description = "Show how long Fxield has been running for you.",
-		Run = function()
-			return "Fxield session time: " .. Util.formatDuration(os.clock() - Session.startClock)
-		end,
-	})
-	add({
-		Name = "localtime",
-		Category = "Player",
-		Description = "Show your device's local date and time.",
-		Run = function()
-			return os.date("%Y-%m-%d %H:%M:%S")
-		end,
-	})
-	add({
-		Name = "utctime",
-		Category = "Player",
-		Description = "Show the current UTC date and time.",
-		Run = function()
-			return os.date("!%Y-%m-%d %H:%M:%S") .. " UTC"
-		end,
-	})
-	add({
-		Name = "viewport",
-		Category = "Player",
-		Description = "Show the camera viewport size in pixels.",
-		Run = function()
-			local camera = Session.camera()
-			if not camera then
-				return false, "No camera is available."
-			end
-			local size = camera.ViewportSize
-			return ("Viewport: %d x %d pixels"):format(size.X, size.Y)
-		end,
-	})
-	add({
-		Name = "safeinsets",
-		Category = "Player",
-		Description = "Show the top and bottom interface insets Roblox reports.",
-		Run = function()
-			local topLeft, bottomRight = GuiService:GetGuiInset()
-			return ("Top-left inset: %d, %d | Bottom-right inset: %d, %d"):format(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y)
-		end,
-	})
-	add({
-		Name = "quality",
-		Category = "Player",
-		Description = "Show your saved graphics quality setting (read-only).",
-		Run = function()
-			local ok, value = pcall(function()
-				return UserSettings():GetService("UserGameSettings").SavedQualityLevel.Name
-			end)
-			if not ok then
-				return false, "Graphics settings are not readable here."
-			end
-			return "Saved quality level: " .. value
-		end,
-	})
-	add({
-		Name = "charstate",
-		Category = "Player",
-		Description = "Show your character's health and state (read-only).",
-		Run = function()
-			local humanoid = Session.humanoid()
-			if not humanoid then
-				return false, "You have no character right now."
-			end
-			return ("State: %s | Health: %.0f / %.0f | WalkSpeed: %.1f"):format(humanoid:GetState().Name, humanoid.Health, humanoid.MaxHealth, humanoid.WalkSpeed)
-		end,
-	})
-	add({
-		Name = "position",
-		Category = "Player",
-		Description = "Show where your character is (read-only).",
-		Run = function()
-			local root = Session.root()
-			if not root then
-				return false, "You have no character right now."
-			end
-			local p = root.Position
-			return ("Position: %.1f, %.1f, %.1f"):format(p.X, p.Y, p.Z)
-		end,
-	})
-end
-
-function Registry.define.camera()
-	local add = Registry.add
-
-	add({
-		Name = "fov",
-		Category = "Movement",
-		Description = "Show or set your field of view (30 to 120). Affects only your own view.",
-		Args = { { "degrees", "number", opt = true, min = 30, max = 120 } },
-		Run = function(_, a)
-			local camera = Session.camera()
-			if not camera then
-				return false, "No camera is available."
-			end
-			if a.degrees == nil then
-				return ("Field of view: %.0f"):format(camera.FieldOfView)
-			end
-			camera.FieldOfView = a.degrees
-			return ("Field of view set to %.0f. The game's own camera scripts may change it again."):format(a.degrees)
-		end,
-	})
-	add({
-		Name = "fovreset",
-		Category = "Movement",
-		Description = "Put the field of view back to what it was when Fxield started.",
-		Run = function()
-			local camera = Session.camera()
-			if not camera then
-				return false, "No camera is available."
-			end
-			camera.FieldOfView = View.defaults.fov
-			return ("Field of view restored to %.0f."):format(View.defaults.fov)
-		end,
-	})
-	add({
-		Name = "zoommax",
-		Category = "Movement",
-		Description = "Show or set how far you may zoom out (5 to 1000 studs), if the game allows it.",
-		Args = { { "studs", "number", opt = true, min = 5, max = 1000 } },
-		Run = function(_, a)
-			if a.studs == nil then
-				return "Maximum zoom distance: " .. LocalPlayer.CameraMaxZoomDistance
-			end
-			if a.studs < LocalPlayer.CameraMinZoomDistance then
-				return false, "That is smaller than the minimum zoom distance."
-			end
-			LocalPlayer.CameraMaxZoomDistance = a.studs
-			return "Maximum zoom distance set to " .. a.studs .. "."
-		end,
-	})
-	add({
-		Name = "zoommin",
-		Category = "Movement",
-		Description = "Show or set how close you may zoom in (0.5 to 100 studs), if the game allows it.",
-		Args = { { "studs", "number", opt = true, min = 0.5, max = 100 } },
-		Run = function(_, a)
-			if a.studs == nil then
-				return "Minimum zoom distance: " .. LocalPlayer.CameraMinZoomDistance
-			end
-			if a.studs > LocalPlayer.CameraMaxZoomDistance then
-				return false, "That is larger than the maximum zoom distance."
-			end
-			LocalPlayer.CameraMinZoomDistance = a.studs
-			return "Minimum zoom distance set to " .. a.studs .. "."
-		end,
-	})
-	add({
-		Name = "zoomreset",
-		Category = "Movement",
-		Description = "Restore the original zoom limits.",
-		Run = function()
-			LocalPlayer.CameraMinZoomDistance = View.defaults.zoomMin
-			LocalPlayer.CameraMaxZoomDistance = View.defaults.zoomMax
-			return "Zoom limits restored."
-		end,
-	})
-	add({
-		Name = "camerastyle",
-		Category = "Movement",
-		Description = "Choose classic third person or locked first person camera.",
-		Args = { { "style", "enum", opts = { "classic", "firstperson" } } },
-		Run = function(_, a)
-			LocalPlayer.CameraMode = a.style == "classic" and Enum.CameraMode.Classic or Enum.CameraMode.LockFirstPerson
-			return "Camera style set to " .. a.style .. "."
-		end,
-	})
-	add({
-		Name = "occlusion",
-		Category = "Movement",
-		Description = "Choose how the camera handles walls: zoom in, or see through them (invisicam).",
-		Args = { { "mode", "enum", opts = { "zoom", "invisicam" } } },
-		Run = function(_, a)
-			LocalPlayer.DevCameraOcclusionMode = a.mode == "zoom" and Enum.DevCameraOcclusionMode.Zoom or Enum.DevCameraOcclusionMode.Invisicam
-			return "Camera occlusion mode: " .. a.mode .. "."
-		end,
-	})
-	add({
-		Name = "shiftlock",
-		Category = "Movement",
-		Description = "Allow or disallow the shift lock (mouse lock) control for yourself.",
-		Args = { { "state", "bool", opt = true } },
-		Run = function(_, a)
-			local value = Util.resolveBool(a.state, LocalPlayer.DevEnableMouseLock)
-			LocalPlayer.DevEnableMouseLock = value
-			return "Shift lock is " .. (value and "allowed." or "disallowed.")
-		end,
-	})
-	add({
-		Name = "camerareset",
-		Category = "Movement",
-		Description = "Restore field of view, zoom limits, camera style and occlusion mode.",
-		Run = function()
-			local camera = Session.camera()
-			if camera then
-				camera.FieldOfView = View.defaults.fov
-			end
-			LocalPlayer.CameraMinZoomDistance = View.defaults.zoomMin
-			LocalPlayer.CameraMaxZoomDistance = View.defaults.zoomMax
-			LocalPlayer.CameraMode = View.defaults.cameraMode
-			LocalPlayer.DevCameraOcclusionMode = View.defaults.occlusion
-			LocalPlayer.DevEnableMouseLock = View.defaults.mouseLock
-			return "Camera preferences restored."
-		end,
-	})
-	add({
-		Name = "resetview",
-		Category = "Movement",
-		Description = "Point the camera back at your character.",
-		Run = function()
-			local camera = Session.camera()
-			local humanoid = Session.humanoid()
-			if not camera or not humanoid then
-				return false, "There is no camera or character to reset."
-			end
-			camera.CameraType = Enum.CameraType.Custom
-			camera.CameraSubject = humanoid
-			return "Camera is following your character."
-		end,
-	})
-	add({
-		Name = "camerainfo",
-		Category = "Movement",
-		Description = "Show the camera's type, subject and field of view (read-only).",
-		Run = function()
-			local camera = Session.camera()
-			if not camera then
-				return false, "No camera is available."
-			end
-			local subject = camera.CameraSubject and camera.CameraSubject.ClassName or "none"
-			return ("Type: %s | Subject: %s | FOV: %.0f | Zoom limits: %s to %s"):format(camera.CameraType.Name, subject, camera.FieldOfView, tostring(LocalPlayer.CameraMinZoomDistance), tostring(LocalPlayer.CameraMaxZoomDistance))
-		end,
-	})
-	add({
-		Name = "coregui",
-		Category = "Movement",
-		Description = "Show or hide a built-in Roblox interface element for yourself.",
-		Args = { { "element", "enum", opts = { "chat", "playerlist", "backpack", "health", "emotes", "all" } }, { "state", "bool", opt = true } },
-		Run = function(_, a)
-			local coreType = View.coreTypes[a.element]
-			local current = true
-			local readable, value = pcall(function()
-				return StarterGui:GetCoreGuiEnabled(coreType)
-			end)
-			if readable then
-				current = value
-			end
-			local newState = Util.resolveBool(a.state, current)
-			local ok, err = pcall(function()
-				StarterGui:SetCoreGuiEnabled(coreType, newState)
-			end)
-			if not ok then
-				return false, "Roblox did not accept that change right now: " .. tostring(err)
-			end
-			return ("%s is now %s."):format(a.element, newState and "shown" or "hidden")
-		end,
-	})
-	add({
-		Name = "mouseicon",
-		Category = "Movement",
-		Description = "Show or hide the mouse cursor icon.",
-		Args = { { "state", "bool", opt = true } },
-		Run = function(_, a)
-			local value = Util.resolveBool(a.state, UserInputService.MouseIconEnabled)
-			UserInputService.MouseIconEnabled = value
-			return "Mouse icon " .. (value and "shown." or "hidden.")
-		end,
-	})
-	add({
-		Name = "hideui",
-		Category = "Movement",
-		Description = "Hide all of Fxield for a few seconds (for screenshots), then bring it back.",
-		Args = { { "seconds", "integer", opt = true, min = 1, max = 60 } },
-		Run = function(_, a)
-			local seconds = a.seconds or 5
-			App.hideTemporarily(seconds)
-			return ("Fxield is hidden for %d seconds."):format(seconds)
-		end,
-	})
-end
-
-function Registry.define.filters()
-	local add = Registry.add
-
-	local function colorEffect()
-		return View.effect("ColorCorrectionEffect", "FxieldColor")
-	end
-
-	add({
-		Name = "fxsaturation",
-		Category = "Visuals",
-		Description = "Make your view more or less colorful (-1 to 1). Local only.",
-		Args = { { "value", "number", opt = true, min = -1, max = 1 } },
-		Run = function(_, a)
-			local effect = colorEffect()
-			if a.value == nil then
-				return "Saturation filter: " .. effect.Saturation
-			end
-			effect.Saturation = a.value
-			return "Saturation filter set to " .. a.value .. "."
-		end,
-	})
-	add({
-		Name = "fxcontrast",
-		Category = "Visuals",
-		Description = "Raise or lower contrast in your view (-1 to 1). Local only.",
-		Args = { { "value", "number", opt = true, min = -1, max = 1 } },
-		Run = function(_, a)
-			local effect = colorEffect()
-			if a.value == nil then
-				return "Contrast filter: " .. effect.Contrast
-			end
-			effect.Contrast = a.value
-			return "Contrast filter set to " .. a.value .. "."
-		end,
-	})
-	add({
-		Name = "fxbrightness",
-		Category = "Visuals",
-		Description = "Brighten or darken your view slightly (-0.5 to 0.5). Local only.",
-		Args = { { "value", "number", opt = true, min = -0.5, max = 0.5 } },
-		Run = function(_, a)
-			local effect = colorEffect()
-			if a.value == nil then
-				return "Brightness filter: " .. effect.Brightness
-			end
-			effect.Brightness = a.value
-			return "Brightness filter set to " .. a.value .. "."
-		end,
-	})
-	add({
-		Name = "fxtint",
-		Category = "Visuals",
-		Description = "Tint your view with a color, for example #FFD9A0 for a warm tone. Local only.",
-		Args = { { "hex", "color" } },
-		Run = function(_, a)
-			colorEffect().TintColor = Util.parseHex(a.hex)
-			return "Tint set to " .. a.hex .. "."
-		end,
-	})
-	add({
-		Name = "fxblur",
-		Category = "Visuals",
-		Description = "Blur your view (0 to 24). Local only.",
-		Args = { { "size", "number", opt = true, min = 0, max = 24 } },
-		Run = function(_, a)
-			local blur = View.effect("BlurEffect", "FxieldBlur")
-			if a.size == nil then
-				return "Blur filter: " .. blur.Size
-			end
-			blur.Size = a.size
-			return "Blur filter set to " .. a.size .. "."
-		end,
-	})
-	add({
-		Name = "fxreset",
-		Category = "Visuals",
-		Description = "Remove every Fxield visual filter.",
-		Run = function()
-			for _, name in ipairs({ "FxieldColor", "FxieldBlur" }) do
-				local effect = Lighting:FindFirstChild(name)
-				if effect then
-					effect:Destroy()
-				end
-			end
-			return "Visual filters removed."
-		end,
-	})
-	add({
-		Name = "fxinfo",
-		Category = "Visuals",
-		Description = "Show which Fxield visual filters are active.",
-		Run = function()
-			local color = Lighting:FindFirstChild("FxieldColor")
-			local blur = Lighting:FindFirstChild("FxieldBlur")
-			if not color and not blur then
-				return "No visual filters are active."
-			end
-			local lines = {}
-			if color then
-				table.insert(lines, ("Color: saturation %s, contrast %s, brightness %s"):format(tostring(color.Saturation), tostring(color.Contrast), tostring(color.Brightness)))
-			end
-			if blur then
-				table.insert(lines, "Blur: " .. blur.Size)
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-end
-
-function Registry.define.utilities()
-	local add = Registry.add
-	local random = Random.new()
-
-	add({
-		Name = "calc",
-		Aliases = { "math" },
-		Category = "Utilities",
-		Description = "Evaluate a math expression safely, for example: calc (2 + 3) * sqrt(16) ^ 2.",
-		Args = { { "expression", "text", max = 160 } },
-		Run = function(_, a)
-			local value, err = Util.evaluate(a.expression)
-			if not value then
-				return false, err
-			end
-			return a.expression .. " = " .. tostring(Util.round(value, 8))
-		end,
-	})
-	add({
-		Name = "round",
-		Category = "Utilities",
-		Description = "Round a number to some decimal places.",
-		Args = { { "value", "number" }, { "places", "integer", opt = true, min = 0, max = 10 } },
-		Run = function(_, a)
-			return tostring(Util.round(a.value, a.places or 0))
-		end,
-	})
-	add({
-		Name = "random",
-		Aliases = { "rand" },
-		Category = "Utilities",
-		Description = "Pick a random whole number. One value means 1 to that number.",
-		Args = { { "min", "integer", opt = true, min = -1000000000, max = 1000000000 }, { "max", "integer", opt = true, min = -1000000000, max = 1000000000 } },
-		Run = function(_, a)
-			local low, high = 1, 100
-			if a.min and a.max then
-				low, high = a.min, a.max
-			elseif a.min then
-				high = a.min
-			end
-			if low > high then
-				return false, "The minimum is larger than the maximum."
-			end
-			return tostring(random:NextInteger(low, high))
-		end,
-	})
-	add({
-		Name = "roll",
-		Category = "Utilities",
-		Description = "Roll dice in NdM form, for example roll 2d6 or roll d20.",
-		Args = { { "dice", "string", max = 12 } },
-		Run = function(_, a)
-			local count, sides = a.dice:lower():match("^(%d*)d(%d+)$")
-			count = tonumber(count) or 1
-			sides = tonumber(sides)
-			if not sides or count < 1 or count > 100 or sides < 2 or sides > 1000 then
-				return false, "Use NdM with 1 to 100 dice and 2 to 1000 sides, for example 2d6."
-			end
-			local rolls, total = {}, 0
-			for _ = 1, count do
-				local value = random:NextInteger(1, sides)
-				total += value
-				table.insert(rolls, value)
-			end
-			return ("%s: %s = %d"):format(a.dice, table.concat(rolls, " + "), total)
-		end,
-	})
-	add({
-		Name = "coin",
-		Aliases = { "flip" },
-		Category = "Utilities",
-		Description = "Flip a coin.",
-		Run = function()
-			return random:NextInteger(0, 1) == 0 and "Heads" or "Tails"
-		end,
-	})
-	add({
-		Name = "pick",
-		Aliases = { "choose" },
-		Category = "Utilities",
-		Description = "Pick one of several words at random.",
-		Args = { { "options", "text", max = 200 } },
-		Run = function(_, a)
-			local words = Util.words(a.options)
-			if #words < 2 then
-				return false, "Give at least two options separated by spaces."
-			end
-			return "Picked: " .. words[random:NextInteger(1, #words)]
-		end,
-	})
-	add({
-		Name = "uuid",
-		Category = "Utilities",
-		Description = "Generate a random unique identifier.",
-		Run = function()
-			return HttpService:GenerateGUID(false)
-		end,
-	})
-	add({
-		Name = "echo",
-		Category = "Utilities",
-		Description = "Print some text back to the console.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return a.text
-		end,
-	})
-	add({
-		Name = "upper",
-		Category = "Utilities",
-		Description = "Turn text into UPPERCASE.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return a.text:upper()
-		end,
-	})
-	add({
-		Name = "lower",
-		Category = "Utilities",
-		Description = "Turn text into lowercase.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return a.text:lower()
-		end,
-	})
-	add({
-		Name = "titlecase",
-		Category = "Utilities",
-		Description = "Capitalize The First Letter Of Each Word.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return Util.titleCase(a.text)
-		end,
-	})
-	add({
-		Name = "reverse",
-		Category = "Utilities",
-		Description = "Reverse the characters in some text.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return a.text:reverse()
-		end,
-	})
-	add({
-		Name = "length",
-		Category = "Utilities",
-		Description = "Count the characters in some text.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return ("%d characters"):format(#a.text)
-		end,
-	})
-	add({
-		Name = "wordcount",
-		Category = "Utilities",
-		Description = "Count the words in some text.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return ("%d words"):format(#Util.words(a.text))
-		end,
-	})
-	add({
-		Name = "slug",
-		Category = "Utilities",
-		Description = "Turn text into a lowercase-with-dashes slug.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			local slug = a.text:lower():gsub("[^%w]+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
-			return slug
-		end,
-	})
-	add({
-		Name = "base64encode",
-		Aliases = { "b64e" },
-		Category = "Utilities",
-		Description = "Encode text as Base64.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			return Util.base64Encode(a.text)
-		end,
-	})
-	add({
-		Name = "base64decode",
-		Aliases = { "b64d" },
-		Category = "Utilities",
-		Description = "Decode Base64 text.",
-		Args = { { "text", "text" } },
-		Run = function(_, a)
-			local decoded, err = Util.base64Decode(a.text)
-			if not decoded then
-				return false, err
-			end
-			return decoded
-		end,
-	})
-	add({
-		Name = "hex",
-		Category = "Utilities",
-		Description = "Convert a whole number to hexadecimal.",
-		Args = { { "number", "integer", min = 0, max = 9007199254740991 } },
-		Run = function(_, a)
-			return string.format("%X", a.number)
-		end,
-	})
-	add({
-		Name = "fromhex",
-		Category = "Utilities",
-		Description = "Convert hexadecimal text to a number.",
-		Args = { { "hex", "string", max = 14 } },
-		Run = function(_, a)
-			local cleaned = a.hex:gsub("^0[xX]", "")
-			if not cleaned:match("^%x+$") then
-				return false, "That is not hexadecimal."
-			end
-			return tostring(tonumber(cleaned, 16))
-		end,
-	})
-	add({
-		Name = "bin",
-		Category = "Utilities",
-		Description = "Convert a whole number to binary.",
-		Args = { { "number", "integer", min = 0, max = 9007199254740991 } },
-		Run = function(_, a)
-			return Util.toBinary(a.number)
-		end,
-	})
-	add({
-		Name = "frombin",
-		Category = "Utilities",
-		Description = "Convert binary text to a number.",
-		Args = { { "binary", "string", max = 53 } },
-		Run = function(_, a)
-			if not a.binary:match("^[01]+$") then
-				return false, "Use only 0 and 1."
-			end
-			return tostring(tonumber(a.binary, 2))
-		end,
-	})
-	add({
-		Name = "rgb2hex",
-		Category = "Utilities",
-		Description = "Convert red, green and blue (0 to 255) to a hex color.",
-		Args = { { "r", "integer", min = 0, max = 255 }, { "g", "integer", min = 0, max = 255 }, { "b", "integer", min = 0, max = 255 } },
-		Run = function(_, a)
-			return string.format("#%02X%02X%02X", a.r, a.g, a.b)
-		end,
-	})
-	add({
-		Name = "hex2rgb",
-		Category = "Utilities",
-		Description = "Convert a hex color to red, green and blue.",
-		Args = { { "hex", "color" } },
-		Run = function(_, a)
-			local color = Util.parseHex(a.hex)
-			return ("%s = %d, %d, %d"):format(a.hex, math.floor(color.R * 255 + 0.5), math.floor(color.G * 255 + 0.5), math.floor(color.B * 255 + 0.5))
-		end,
-	})
-	add({
-		Name = "colorpreview",
-		Category = "Utilities",
-		Description = "Show a hex color as a swatch on the Home page.",
-		Args = { { "hex", "color" } },
-		Run = function(_, a)
-			Pages.setColorPreview(Util.parseHex(a.hex), a.hex)
-			return "Color preview updated on the Home page: " .. a.hex
-		end,
-	})
-	add({
-		Name = "timer",
-		Category = "Utilities",
-		Description = "Start a local countdown timer that notifies you when it ends.",
-		Args = { { "seconds", "number", min = 1, max = 86400 }, { "label", "text", opt = true, max = 60 } },
-		Run = function(_, a)
-			if Session.timerCount() >= 10 then
-				return false, "You already have 10 timers running."
-			end
-			Session.nextTimer += 1
-			local id = Session.nextTimer
-			local label = a.label or ("Timer " .. id)
-			local entry = { endsAt = os.clock() + a.seconds, label = label }
-			entry.thread = Janitor.delay(a.seconds, function()
-				Session.timers[id] = nil
-				Console.print("Timer finished: " .. label, "output")
-				Notify.show("success", label .. " finished.", "Timer")
-			end)
-			Session.timers[id] = entry
-			return ("Started %s for %s."):format(label, Util.formatDuration(a.seconds))
-		end,
-	})
-	add({
-		Name = "timers",
-		Category = "Utilities",
-		Description = "List running timers and their time left.",
-		Run = function()
-			local lines = {}
-			for id, entry in pairs(Session.timers) do
-				table.insert(lines, ("#%d %s: %s left"):format(id, entry.label, Util.formatDuration(entry.endsAt - os.clock())))
-			end
-			table.sort(lines)
-			return #lines > 0 and table.concat(lines, "\n") or "No timers are running."
-		end,
-	})
-	add({
-		Name = "canceltimers",
-		Category = "Utilities",
-		Description = "Stop every running timer.",
-		Run = function()
-			local count = 0
-			for id, entry in pairs(Session.timers) do
-				Janitor.cancel(entry.thread)
-				Session.timers[id] = nil
-				count += 1
-			end
-			return ("Cancelled %d timer(s)."):format(count)
-		end,
-	})
-	add({
-		Name = "stopwatch",
-		Category = "Utilities",
-		Description = "Start, stop, lap, reset or show a local stopwatch.",
-		Args = { { "action", "enum", opt = true, opts = { "start", "stop", "lap", "reset", "show" } } },
-		Run = function(_, a)
-			local watch = Session.stopwatch
-			local action = a.action or (watch.running and "show" or "start")
-			local function elapsed()
-				return watch.elapsed + (watch.running and (os.clock() - watch.started) or 0)
-			end
-			if action == "start" then
-				if watch.running then
-					return false, "The stopwatch is already running."
-				end
-				watch.running = true
-				watch.started = os.clock()
-				return "Stopwatch started."
-			elseif action == "stop" then
-				if not watch.running then
-					return false, "The stopwatch is not running."
-				end
-				watch.elapsed = elapsed()
-				watch.running = false
-				return "Stopped at " .. Util.round(watch.elapsed, 2) .. " seconds."
-			elseif action == "lap" then
-				if not watch.running then
-					return false, "Start the stopwatch first."
-				end
-				table.insert(watch.laps, elapsed())
-				return ("Lap %d: %s seconds."):format(#watch.laps, tostring(Util.round(elapsed(), 2)))
-			elseif action == "reset" then
-				watch.running, watch.elapsed, watch.laps = false, 0, {}
-				return "Stopwatch reset."
-			end
-			return ("Elapsed: %s seconds (%s)."):format(tostring(Util.round(elapsed(), 2)), watch.running and "running" or "stopped")
-		end,
-	})
-	add({
-		Name = "unix",
-		Category = "Utilities",
-		Description = "Show the current Unix timestamp.",
-		Run = function()
-			return tostring(os.time())
-		end,
-	})
-	add({
-		Name = "convert",
-		Category = "Utilities",
-		Description = "Convert units. Length: mm cm m km in ft yd mi studs. Mass: mg g kg oz lb. Time: ms s min h d. Temperature: c f k.",
-		Args = { { "value", "number" }, { "from", "string", max = 8 }, { "to", "string", max = 8 } },
-		Run = function(_, a)
-			local result = Util.convertUnits(a.value, a.from, a.to)
-			if not result then
-				return false, "Those units cannot be converted into each other. Studs use 0.28 meters each."
-			end
-			return ("%s %s = %s %s"):format(tostring(a.value), a.from, tostring(Util.round(result, 6)), a.to)
-		end,
-	})
-	add({
-		Name = "percent",
-		Category = "Utilities",
-		Description = "Work out what percentage one number is of another.",
-		Args = { { "part", "number" }, { "total", "number" } },
-		Run = function(_, a)
-			if a.total == 0 then
-				return false, "The total cannot be zero."
-			end
-			return ("%s of %s = %s%%"):format(tostring(a.part), tostring(a.total), tostring(Util.round(a.part / a.total * 100, 4)))
-		end,
-	})
-	add({
-		Name = "average",
-		Aliases = { "mean" },
-		Category = "Utilities",
-		Description = "Average a list of numbers separated by spaces or commas.",
-		Args = { { "numbers", "text", max = 400 } },
-		Run = function(_, a)
-			local numbers, err = Util.parseNumbers(a.numbers)
-			if not numbers then
-				return false, err
-			end
-			local sum = 0
-			for _, n in ipairs(numbers) do
-				sum += n
-			end
-			return tostring(Util.round(sum / #numbers, 8))
-		end,
-	})
-	add({
-		Name = "sum",
-		Category = "Utilities",
-		Description = "Add up a list of numbers.",
-		Args = { { "numbers", "text", max = 400 } },
-		Run = function(_, a)
-			local numbers, err = Util.parseNumbers(a.numbers)
-			if not numbers then
-				return false, err
-			end
-			local sum = 0
-			for _, n in ipairs(numbers) do
-				sum += n
-			end
-			return tostring(Util.round(sum, 8))
-		end,
-	})
-	add({
-		Name = "maxof",
-		Category = "Utilities",
-		Description = "Find the largest of a list of numbers.",
-		Args = { { "numbers", "text", max = 400 } },
-		Run = function(_, a)
-			local numbers, err = Util.parseNumbers(a.numbers)
-			if not numbers then
-				return false, err
-			end
-			return tostring(math.max(table.unpack(numbers)))
-		end,
-	})
-	add({
-		Name = "minof",
-		Category = "Utilities",
-		Description = "Find the smallest of a list of numbers.",
-		Args = { { "numbers", "text", max = 400 } },
-		Run = function(_, a)
-			local numbers, err = Util.parseNumbers(a.numbers)
-			if not numbers then
-				return false, err
-			end
-			return tostring(math.min(table.unpack(numbers)))
-		end,
-	})
-	add({
-		Name = "factorial",
-		Category = "Utilities",
-		Description = "Compute n factorial for n from 0 to 20.",
-		Args = { { "n", "integer", min = 0, max = 20 } },
-		Run = function(_, a)
-			local result = 1
-			for i = 2, a.n do
-				result *= i
-			end
-			return ("%d! = %s"):format(a.n, Util.formatNumber(result))
-		end,
-	})
-	add({
-		Name = "isprime",
-		Category = "Utilities",
-		Description = "Check whether a whole number up to 10 billion is prime.",
-		Args = { { "n", "integer", min = 0, max = 10000000000 } },
-		Run = function(_, a)
-			local n = a.n
-			if n < 2 then
-				return n .. " is not prime."
-			end
-			if n % 2 == 0 then
-				return n .. (n == 2 and " is prime." or " is not prime (divisible by 2).")
-			end
-			for divisor = 3, math.floor(math.sqrt(n)), 2 do
-				if n % divisor == 0 then
-					return ("%d is not prime (divisible by %d)."):format(n, divisor)
-				end
-			end
-			return n .. " is prime."
-		end,
-	})
-	add({
-		Name = "gcd",
-		Category = "Utilities",
-		Description = "Greatest common divisor of two whole numbers.",
-		Args = { { "a", "integer", min = 0, max = 9007199254740991 }, { "b", "integer", min = 0, max = 9007199254740991 } },
-		Run = function(_, a)
-			return tostring(Util.gcd(a.a, a.b))
-		end,
-	})
-	add({
-		Name = "lcm",
-		Category = "Utilities",
-		Description = "Least common multiple of two whole numbers.",
-		Args = { { "a", "integer", min = 1, max = 90000000 }, { "b", "integer", min = 1, max = 90000000 } },
-		Run = function(_, a)
-			return Util.formatNumber(a.a / Util.gcd(a.a, a.b) * a.b)
-		end,
-	})
-	add({
-		Name = "fib",
-		Category = "Utilities",
-		Description = "The nth Fibonacci number, for n from 0 to 70.",
-		Args = { { "n", "integer", min = 0, max = 70 } },
-		Run = function(_, a)
-			local previous, current = 0, 1
-			if a.n == 0 then
-				return "0"
-			end
-			for _ = 2, a.n do
-				previous, current = current, previous + current
-			end
-			return Util.formatNumber(current)
-		end,
-	})
-end
-
-function Registry.define.diagnostics()
-	local add = Registry.add
-
-	add({
-		Name = "layoutcheck",
-		Aliases = { "selftest" },
-		Category = "Diagnostics",
-		Description = "Check that the window fits the screen and that no text spills out of its box.",
-		Run = function()
-			return App.runLayoutCheck()
-		end,
-	})
-	add({
-		Name = "layoutinfo",
-		Category = "Diagnostics",
-		Description = "Show the current layout mode, window size and scale values.",
-		Run = function()
-			return App.layoutInfo()
-		end,
-	})
-	add({
-		Name = "debugbounds",
-		Category = "Diagnostics",
-		Description = "Draw an outline around every interface element to find overlap.",
-		Args = { { "state", "bool", opt = true } },
-		Run = function(_, a)
-			local value = Util.resolveBool(a.state, App.debugBounds)
-			App.setDebugBounds(value)
-			return "Debug outlines " .. (value and "on." or "off.")
-		end,
-	})
-	add({
-		Name = "guicount",
-		Category = "Diagnostics",
-		Description = "Count the interface objects Fxield has created.",
-		Run = function()
-			local total, labels, buttons = 0, 0, 0
-			for _, inst in ipairs(App.gui:GetDescendants()) do
-				total += 1
-				if inst:IsA("TextLabel") then
-					labels += 1
-				elseif inst:IsA("TextButton") then
-					buttons += 1
-				end
-			end
-			return ("%d objects (%d text labels, %d buttons)"):format(total, labels, buttons)
-		end,
-	})
-	add({
-		Name = "connections",
-		Category = "Diagnostics",
-		Description = "Show how many tracked connections, instances and tasks Fxield holds.",
-		Run = function()
-			local connections, instances, threads = Janitor.counts()
-			return ("%d connections, %d instances, %d scheduled tasks are tracked for cleanup."):format(connections, instances, threads)
-		end,
-	})
-	add({
-		Name = "instancecount",
-		Category = "Diagnostics",
-		Description = "Count objects in Workspace as your client sees them.",
-		Run = function()
-			return ("Workspace holds %s objects."):format(Util.formatNumber(#workspace:GetDescendants()))
-		end,
-	})
-	add({
-		Name = "remotes",
-		Category = "Diagnostics",
-		Description = "List RemoteEvents and RemoteFunctions in ReplicatedStorage (names only, nothing is fired).",
-		Run = function()
-			local names = {}
-			for _, inst in ipairs(ReplicatedStorage:GetDescendants()) do
-				if inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction") or inst:IsA("UnreliableRemoteEvent") then
-					table.insert(names, inst.ClassName .. ": " .. inst:GetFullName())
-					if #names >= 40 then
-						table.insert(names, "...")
-						break
-					end
-				end
-			end
-			return #names > 0 and table.concat(names, "\n") or "No remotes found in ReplicatedStorage."
-		end,
-	})
-	add({
-		Name = "bandwidth",
-		Category = "Diagnostics",
-		Description = "Show data sent and received per second as reported by Roblox.",
-		Run = function()
-			local ok, sent, received = pcall(function()
-				return Stats.DataSendKbps, Stats.DataReceiveKbps
-			end)
-			if not ok then
-				return false, "Bandwidth statistics are not available."
-			end
-			return ("Sending %.1f KB/s, receiving %.1f KB/s"):format(sent, received)
-		end,
-	})
-	add({
-		Name = "version",
-		Category = "Diagnostics",
-		Description = "Show the Fxield version and what it can and cannot do.",
-		Run = function()
-			return ("Fxield %s | owner label: %s (display only, grants nothing) | runs on your device only; saves nothing between sessions."):format(Config.Version, Config.OwnerLabel)
-		end,
-	})
-	add({
-		Name = "diag",
-		Category = "Diagnostics",
-		Description = "Run a quick report: layout check, ping, memory and cleanup tracking.",
-		Run = function()
-			local ms = Session.pingMs()
-			local connections, instances, threads = Janitor.counts()
-			local okMemory, memory = pcall(function()
-				return Stats:GetTotalMemoryUsageMb()
-			end)
-			return table.concat({
-				App.runLayoutCheck(),
-				ms and ("Ping: %.0f ms"):format(ms) or "Ping: unavailable",
-				okMemory and ("Client memory: %.0f MB"):format(memory) or "Memory: unavailable",
-				("Tracked for cleanup: %d connections, %d instances, %d tasks"):format(connections, instances, threads),
-			}, "\n")
-		end,
-	})
-end
-
-function Registry.define.demo()
-	local add = Registry.add
-
-	add({
-		Name = "demo20m",
-		Aliases = { "demo20" },
-		Category = "Demo",
-		Description = "20M Demo Preview: sets only Fxield's own preview label. Demo only, not real game currency.",
-		Run = function()
-			Pages.setDemoBalance(20000000)
-			return "Demo preview set to $20,000,000. Demo only - not real game currency, and nothing was sent to any game."
-		end,
-	})
-	add({
-		Name = "demobalance",
-		Category = "Demo",
-		Description = "Set the local demo preview label to any amount. Demo only, not real currency.",
-		Args = { { "amount", "number", min = 0, max = 1000000000000 } },
-		Run = function(_, a)
-			Pages.setDemoBalance(a.amount)
-			return "Demo preview set to $" .. Util.formatNumber(a.amount) .. ". Demo only - not real game currency."
-		end,
-	})
-	add({
-		Name = "demoreset",
-		Category = "Demo",
-		Description = "Reset the demo preview label to zero.",
-		Run = function()
-			Pages.setDemoBalance(0)
-			return "Demo preview reset."
-		end,
-	})
-end
-
-function Registry.define.server()
-	local reason = "This needs an authorized server API in an experience you own (a server Script that checks your numeric UserId against an allowlist). Fxield is a client script with no such connection, so nothing was sent and nothing changed."
-
-	Registry.addUnavailable("serverkick", "Remove a player from the server.", "serverkick <player> [reason]", reason)
-	Registry.addUnavailable("serverannounce", "Show a message to every player.", "serverannounce <message>", reason)
-	Registry.addUnavailable("serverteleport", "Move players to another player.", "serverteleport <players> <destination>", reason)
-	Registry.addUnavailable("serverbring", "Bring players to you.", "serverbring <players>", reason)
-	Registry.addUnavailable("serverheal", "Restore other players' health.", "serverheal <players>", reason)
-	Registry.addUnavailable("serverfreeze", "Anchor other players in place.", "serverfreeze <players>", reason)
-	Registry.addUnavailable("serverrespawn", "Respawn other players.", "serverrespawn <players>", reason)
-	Registry.addUnavailable("servergravity", "Change world gravity for everyone.", "servergravity <value>", reason)
-	Registry.addUnavailable("servertimeofday", "Change the time of day for everyone.", "servertimeofday <hours>", reason)
-	Registry.addUnavailable("serverlighting", "Change shared lighting for everyone.", "serverlighting <property> <value>", reason)
-	Registry.addUnavailable("servermaintenance", "Turn maintenance mode on or off.", "servermaintenance [on|off]", reason)
-	Registry.addUnavailable("serverconfig", "Edit live game configuration.", "serverconfig <action> [key] [value]", reason)
-	Registry.addUnavailable("serverfeature", "Toggle shared feature flags.", "serverfeature <name> [on|off]", reason)
-	Registry.addUnavailable("serverauditlog", "Read the server's admin audit log.", "serverauditlog [count]", reason)
-	Registry.addUnavailable(
-		"gamemoney",
-		"Change a game's real in-game money.",
-		"gamemoney <amount>",
-		"Fxield cannot change any game's real money. Currency lives on that game's server and is not editable from a client script. Use demo20m for a local, clearly labeled preview only."
-	)
-end
-
-Session.waypoints = {}
-Session.waypointOrder = {}
-Session.waypointMarkers = {}
-
-function Registry.define.waypoints()
-	local add = Registry.add
-
-	add({
-		Name = "setwaypoint",
-		Aliases = { "savepos" },
-		Category = "Waypoints",
-		Description = "Save your current position under a name, for example after reaching somewhere you want to find again later.",
-		Args = { { "name", "string", max = 24 } },
-		Run = function(_, a)
-			local root = Session.root()
-			if not root then
-				return false, "You have no character right now."
-			end
-			local key = a.name:lower()
-			if not Session.waypoints[key] then
-				if #Session.waypointOrder >= 30 then
-					return false, "You can save at most 30 waypoints."
-				end
-				table.insert(Session.waypointOrder, key)
-			end
-			Session.waypoints[key] = { name = a.name, position = root.Position }
-			if Pages.refreshWaypoints then
-				Pages.refreshWaypoints()
-			end
-			return ("Saved waypoint '%s' at your current position."):format(a.name)
-		end,
-	})
-	add({
-		Name = "waypoints",
-		Category = "Waypoints",
-		Description = "List your saved waypoints and how far away each one is.",
-		Run = function()
-			if #Session.waypointOrder == 0 then
-				return "No waypoints saved yet. Try: setwaypoint home"
-			end
-			local root = Session.root()
-			local lines = {}
-			for _, key in ipairs(Session.waypointOrder) do
-				local point = Session.waypoints[key]
-				local distanceText = "unknown distance"
-				if root then
-					distanceText = ("%.0f studs away"):format((point.position - root.Position).Magnitude)
-				end
-				table.insert(lines, ("%s - %s"):format(point.name, distanceText))
-			end
-			return table.concat(lines, "\n")
-		end,
-	})
-	add({
-		Name = "waypoint",
-		Aliases = { "showwaypoint" },
-		Category = "Waypoints",
-		Description = "Show a marker and distance for a saved waypoint. This does not move you; it only displays where it is.",
-		Args = { { "name", "string", max = 24 } },
-		Run = function(_, a)
-			local key = a.name:lower()
-			local point = Session.waypoints[key]
-			if not point then
-				return false, "No waypoint called '" .. a.name .. "'. Try: waypoints"
-			end
-			Pages.showWaypointMarker(point)
-			local root = Session.root()
-			if root then
-				return ("%s is %.0f studs away."):format(point.name, (point.position - root.Position).Magnitude)
-			end
-			return point.name .. " marker shown."
-		end,
-	})
-	add({
-		Name = "deletewaypoint",
-		Aliases = { "delwp" },
-		Category = "Waypoints",
-		Description = "Delete one saved waypoint.",
-		Args = { { "name", "string", max = 24 } },
-		Run = function(_, a)
-			local key = a.name:lower()
-			if not Session.waypoints[key] then
-				return false, "No waypoint called '" .. a.name .. "'."
-			end
-			Session.waypoints[key] = nil
-			local index = table.find(Session.waypointOrder, key)
-			if index then
-				table.remove(Session.waypointOrder, index)
-			end
-			if Pages.refreshWaypoints then
-				Pages.refreshWaypoints()
-			end
-			return "Deleted waypoint '" .. a.name .. "'."
-		end,
-	})
-	add({
-		Name = "clearwaypoints",
-		Category = "Waypoints",
-		Description = "Delete every saved waypoint.",
-		Run = function()
-			table.clear(Session.waypoints)
-			table.clear(Session.waypointOrder)
-			if Pages.refreshWaypoints then
-				Pages.refreshWaypoints()
-			end
-			return "All waypoints cleared."
-		end,
-	})
-	add({
-		Name = "clearmarkers",
-		Category = "Waypoints",
-		Description = "Remove any waypoint markers currently shown in the world.",
-		Run = function()
-			for _, marker in pairs(Session.waypointMarkers) do
-				marker:Destroy()
-			end
-			table.clear(Session.waypointMarkers)
-			return "Markers cleared."
-		end,
-	})
-end
-
-function Registry.define.character()
-	local add = Registry.add
-
-	add({
-		Name = "respawnme",
-		Aliases = { "resetme" },
-		Category = "Character",
-		Description = "Respawn your own character, the same as the built-in Reset action.",
-		Run = function()
-			local humanoid = Session.humanoid()
-			if not humanoid then
-				return false, "You have no character right now."
-			end
-			humanoid.Health = 0
-			return "Respawning..."
-		end,
-	})
-	add({
-		Name = "emote",
-		Aliases = { "playemote" },
-		Category = "Character",
-		Description = "Play one of your own unlocked emotes by name.",
-		Args = { { "name", "string", max = 32 } },
-		Run = function(_, a)
-			local humanoid = Session.humanoid()
-			if not humanoid then
-				return false, "You have no character right now."
-			end
-			local ok, err = pcall(function()
-				humanoid:PlayEmote(a.name)
-			end)
-			if not ok then
-				return false, "Could not play that emote: " .. tostring(err)
-			end
-			return "Playing emote: " .. a.name
-		end,
-	})
-	add({
-		Name = "stopemote",
-		Category = "Character",
-		Description = "Stop your character's current emote animation.",
-		Run = function()
-			local humanoid = Session.humanoid()
-			if not humanoid then
-				return false, "You have no character right now."
-			end
-			for _, track in ipairs(humanoid.Animator and humanoid.Animator:GetPlayingAnimationTracks() or {}) do
-				track:Stop()
-			end
-			return "Emote stopped."
-		end,
-	})
-	add({
-		Name = "selfview",
-		Aliases = { "myvisibility" },
-		Category = "Character",
-		Description = "Change how transparent your character looks in your own camera only. This has no effect on what other players see.",
-		Args = { { "percent", "number", min = 0, max = 95 } },
-		Run = function(_, a)
-			local character = LocalPlayer.Character
-			if not character then
-				return false, "You have no character right now."
-			end
-			local value = a.percent / 100
-			for _, inst in ipairs(character:GetDescendants()) do
-				if inst:IsA("BasePart") and inst.Name ~= "HumanoidRootPart" then
-					inst.LocalTransparencyModifier = value
-				end
-			end
-			return ("Your own view of your character is now %d%% transparent (others still see you normally)."):format(a.percent)
-		end,
-	})
-	add({
-		Name = "selfviewreset",
-		Category = "Character",
-		Description = "Undo selfview and show your character normally in your own camera.",
-		Run = function()
-			local character = LocalPlayer.Character
-			if not character then
-				return false, "You have no character right now."
-			end
-			for _, inst in ipairs(character:GetDescendants()) do
-				if inst:IsA("BasePart") then
-					inst.LocalTransparencyModifier = 0
-				end
-			end
-			return "Self view reset."
-		end,
-	})
-	add({
-		Name = "team",
-		Category = "Character",
-		Description = "Show your current team (read-only; joining a team must be done through the game's own team selector).",
-		Run = function()
-			return LocalPlayer.Team and ("Team: " .. LocalPlayer.Team.Name) or "You are not on a team."
-		end,
-	})
-	add({
-		Name = "appearance",
-		Category = "Character",
-		Description = "Show basic appearance details Roblox reports for you (read-only).",
-		Run = function()
-			local ok, description = pcall(function()
-				return Players:GetHumanoidDescriptionFromUserId(LocalPlayer.UserId)
-			end)
-			if not ok then
-				return false, "Appearance details are not available right now."
-			end
-			return ("Body type: %.2f | Height: %.2f | Width: %.2f"):format(description.BodyTypeScale, description.HeightScale, description.WidthScale)
-		end,
-	})
-end
-
-function Registry.define.tools()
-	local add = Registry.add
-
-	local function backpack()
-		return LocalPlayer:FindFirstChild("Backpack")
-	end
-
-	add({
-		Name = "mytools",
-		Aliases = { "inventory", "backpack" },
-		Category = "Tools",
-		Description = "List the tools in your own backpack (read-only; nothing is created, copied or given).",
-		Run = function()
-			local pack = backpack()
-			local names = {}
-			if pack then
-				for _, tool in ipairs(pack:GetChildren()) do
-					if tool:IsA("Tool") then
-						table.insert(names, tool.Name)
-					end
-				end
-			end
-			local character = LocalPlayer.Character
-			local equipped = character and character:FindFirstChildOfClass("Tool")
-			if equipped then
-				table.insert(names, 1, equipped.Name .. " (equipped)")
-			end
-			return #names > 0 and table.concat(names, "\n") or "Your backpack is empty."
-		end,
-	})
-	add({
-		Name = "equip",
-		Category = "Tools",
-		Description = "Equip one of your own tools by name.",
-		Args = { { "name", "string", max = 48 } },
-		Run = function(_, a)
-			local pack = backpack()
-			local humanoid = Session.humanoid()
-			if not pack or not humanoid then
-				return false, "You have no backpack or character right now."
-			end
-			local tool = pack:FindFirstChild(a.name)
-			if not tool then
-				return false, "You do not have a tool called '" .. a.name .. "'."
-			end
-			humanoid:EquipTool(tool)
-			return "Equipped " .. tool.Name .. "."
-		end,
-	})
-	add({
-		Name = "unequip",
-		Category = "Tools",
-		Description = "Unequip your currently held tool.",
-		Run = function()
-			local humanoid = Session.humanoid()
-			if not humanoid then
-				return false, "You have no character right now."
-			end
-			humanoid:UnequipTools()
-			return "Unequipped."
-		end,
-	})
-end
-
-Session.compatibilityProfiles = {
-	{ match = { 1537690962, 1818, 185655149, 1962086868 }, name = "Lumber Tycoon 2", support = "Partial", note = "Local UI preferences and public information only. Fxield cannot change money, inventory, wood counts or ownership; those live on that game's own server and are not exposed to other scripts." },
-	{ match = {}, byNamePart = "brookhaven", name = "Brookhaven RP", support = "Not supported", note = "No adapter has been written or tested for this place yet." },
-	{ match = {}, byNamePart = "adopt me", name = "Adopt Me!", support = "Not supported", note = "No adapter has been written or tested for this place yet." },
-}
-
-function Session.currentProfile()
-	for _, profile in ipairs(Session.compatibilityProfiles) do
-		for _, placeId in ipairs(profile.match) do
-			if placeId == game.PlaceId then
-				return profile
-			end
-		end
-	end
-	return nil
-end
-
-function Registry.define.compatibility()
-	local add = Registry.add
-
-	add({
-		Name = "gameprofile",
-		Aliases = { "compat" },
-		Category = "Compatibility",
-		Description = "Show whether this place has a known Fxield compatibility profile.",
-		Run = function()
-			local profile = Session.currentProfile()
-			if not profile then
-				return ("PlaceId %d: no compatibility profile. Support level: Not supported. Only the general, game-independent commands are available here."):format(game.PlaceId)
-			end
-			return ("%s (PlaceId %d): %s. %s"):format(profile.name, game.PlaceId, profile.support, profile.note)
-		end,
-	})
-	add({
-		Name = "profiles",
-		Category = "Compatibility",
-		Description = "List every compatibility profile Fxield knows about and its support level.",
-		Run = function()
-			local lines = {}
-			for _, profile in ipairs(Session.compatibilityProfiles) do
-				table.insert(lines, ("%s: %s"):format(profile.name, profile.support))
-			end
-			table.insert(lines, "Any other place: Not supported (general commands only).")
-			return table.concat(lines, "\n")
-		end,
-	})
-end
-
-Pages.names = { "Home", "Player", "Movement", "Waypoints", "Visuals", "Character", "Tools", "Compatibility", "Search", "Themes", "Settings", "History", "Help" }
-Pages.shortNames = {
-	Home = "Home", Player = "Player", Movement = "Move", Waypoints = "Waypts", Visuals = "Visual",
-	Character = "Char", Tools = "Tools", Compatibility = "Compat", Search = "Search", Themes = "Themes",
-	Settings = "Setup", History = "History", Help = "Help",
-}
-Pages.badges = {
-	Home = "H", Player = "Pl", Movement = "Mv", Waypoints = "Wp", Visuals = "Vi",
-	Character = "Ch", Tools = "To", Compatibility = "Cp", Search = "Se", Themes = "Th",
-	Settings = "St", History = "Hi", Help = "?",
-}
-Pages.frames = {}
-Pages.navButtons = {}
-Pages.current = "Home"
-
-App.controls = {}
-App.glass = setmetatable({}, { __mode = "k" })
-App.windowVisible = false
-App.minimized = false
-App.maximized = false
-App.compact = false
-App.debugBounds = false
-App.destroyed = false
-App.center = Vector2.new(0, 0)
-App.centerPending = true
-App.capturingKey = false
-App.sidebarWidth = 168
-App.navHeight = 60
-
-function Util.isShown(inst, root)
-	local current = inst
-	while current and current ~= root do
-		if current:IsA("GuiObject") and not current.Visible then
-			return false
-		end
-		current = current.Parent
-	end
+function Bases.release(player)
+	local slot = Bases.byOwner[player.UserId]
+	if not slot then return false, "you do not own a base" end
+	if Bases.onRelease then Bases.onRelease(slot, player) end
+	Bases.byOwner[player.UserId] = nil
+	slot.ownerId, slot.ownerName = nil, nil
+	slot.part:SetAttribute("OwnerUserId", nil)
+	slot.label.Text = "Fxield base (free)"
+	Logger.info("Bases", player.Name .. " released slot " .. slot.id)
 	return true
 end
 
-function Util.rectsOverlap(a, b)
-	local ap, as = a.AbsolutePosition, a.AbsoluteSize
-	local bp, bs = b.AbsolutePosition, b.AbsoluteSize
-	return ap.X < bp.X + bs.X - 1 and bp.X < ap.X + as.X - 1 and ap.Y < bp.Y + bs.Y - 1 and bp.Y < ap.Y + as.Y - 1
-end
-
-function UI.hideTooltip()
-	if UI.tooltipLabel then
-		UI.tooltipLabel:Destroy()
-		UI.tooltipLabel = nil
-	end
-end
-
-function UI.tooltip(target, text)
-	target.MouseEnter:Connect(function()
-		if not Prefs.tooltips or not UserInputService.MouseEnabled or not App.tooltipLayer then
-			return
-		end
-		UI.hideTooltip()
-		local layer = App.tooltipLayer
-		local tip = UI.new("TextLabel", {
-			Text = text,
-			TextWrapped = true,
-			AutomaticSize = Enum.AutomaticSize.XY,
-			Size = UDim2.fromOffset(0, 0),
-			AnchorPoint = Vector2.new(0.5, 0),
-			Parent = layer,
-		})
-		Style.registerText(tip, 12, "regular")
-		Theme.bind(tip, "BackgroundColor3", "surface3")
-		Theme.bind(tip, "TextColor3", "text")
-		UI.padding(tip, 8, 5)
-		UI.corner(tip, 0.5)
-		UI.stroke(tip, "border", 1)
-		UI.new("UISizeConstraint", { MaxSize = Vector2.new(220, math.huge), Parent = tip })
-		local position = target.AbsolutePosition - layer.AbsolutePosition
-		local centerX = Util.clamp(position.X + target.AbsoluteSize.X / 2, 120, math.max(120, layer.AbsoluteSize.X - 120))
-		tip.Position = UDim2.fromOffset(centerX, position.Y + target.AbsoluteSize.Y + 6)
-		UI.tooltipLabel = tip
-	end)
-	target.MouseLeave:Connect(UI.hideTooltip)
-end
-
-function App.setPref(key, value)
-	Prefs[key] = value
-	App.applyPref(key)
-	local control = App.controls[key]
-	if control and control.set then
-		control.set(value)
-	end
-end
-
-function App.applyTransparency()
-	for inst in pairs(App.glass) do
-		inst.BackgroundTransparency = Prefs.transparency
-	end
-end
-
-function App.applyPref(key)
-	local value = Prefs[key]
-	if key == "theme" then
-		Theme.set(value)
-	elseif key == "accent" then
-		Theme.setAccent(value)
-	elseif key == "uiScale" or key == "compact" or key == "windowSize" then
-		App.layout()
-	elseif key == "textScale" then
-		Style.applyText()
-	elseif key == "transparency" then
-		App.applyTransparency()
-	elseif key == "cornerRadius" then
-		Style.applyCorners()
-	elseif key == "touchTargets" then
-		Style.applyTouch()
-		App.layout()
-	elseif key == "font" then
-		Style.applyFont()
-	elseif key == "notifyPosition" then
-		Notify.reposition()
-	end
-end
-
-function App.navMetrics()
-	local touchScale = Prefs.touchTargets == "large" and 1.15 or 1
-	return math.floor(App.navHeight * touchScale + 0.5)
-end
-
-function App.layout()
-	local gui = App.gui
-	if not gui or not App.window or App.destroyed then
-		return
-	end
-	local viewport = gui.AbsoluteSize
-	if viewport.X <= 0 or viewport.Y <= 0 then
-		return
-	end
-	local margin = Config.Margin
-	local maxWidth = math.max(240, viewport.X - margin * 2)
-	local maxHeight = math.max(180, viewport.Y - margin * 2)
-	local mode = Prefs.compact
-	App.compact = (mode == "always") or (mode == "auto" and viewport.X < Config.CompactBreakpoint)
-
-	local width, height
-	if App.compact or App.maximized then
-		width, height = maxWidth, maxHeight
+function Bases.setTrust(owner, targetUserId, enabled)
+	local prof = Store.get(owner.UserId)
+	if not prof then return false, "no profile" end
+	if type(targetUserId) ~= "number" or targetUserId % 1 ~= 0 or targetUserId == owner.UserId then return false, "invalid user" end
+	if enabled then
+		local n = 0
+		for _ in pairs(prof.Trusted) do n += 1 end
+		if n >= 20 and not prof.Trusted[tostring(targetUserId)] then return false, "trust list full (20)" end
+		prof.Trusted[tostring(targetUserId)] = "build"
 	else
-		local presets = { small = { 0.5, 0.62 }, medium = { 0.62, 0.74 }, large = { 0.78, 0.86 } }
-		local preset = presets[Prefs.windowSize] or presets.medium
-		width = math.min(maxWidth, Util.clamp(viewport.X * preset[1], 560, 920))
-		height = math.min(maxHeight, Util.clamp(viewport.Y * preset[2], 360, 640))
+		prof.Trusted[tostring(targetUserId)] = nil
 	end
+	Store.markDirty(owner.UserId)
+	return true
+end
 
-	local scale = Prefs.uiScale
-	if App.minimized and not App.maximized then
-		height = Config.HeaderHeight * scale
+function Bases.summary()
+	local out = {}
+	for i, s in ipairs(Bases.slots) do
+		out[i] = { id = i, ownerId = s.ownerId, ownerName = s.ownerName, items = s.itemCount, wires = s.wireCount }
 	end
-	App.size = Vector2.new(width, height)
-	App.window.Size = UDim2.fromOffset(width, height)
-	App.scalerObject.Scale = scale
-	App.scaler.Size = UDim2.fromScale(1 / scale, 1 / scale)
+	return out
+end
 
-	local halfWidth, halfHeight = width / 2, height / 2
-	if App.centerPending or App.maximized then
-		App.center = Vector2.new(viewport.X / 2, viewport.Y / 2)
-		App.centerPending = false
+return Bases
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Builds.lua
+-- -------------------------------------------------------------------------
+-- Save / restore builds (items + images + wires). Stored in the owner's profile.
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Util = require(game.ReplicatedStorage.FxieldShared.Util)
+local Store = require(script.Parent.Store)
+local Bases = require(script.Parent.Bases)
+local Placement = require(script.Parent.Placement)
+local Wires = require(script.Parent.Wires)
+local Images = require(script.Parent.Images)
+local Logger = require(script.Parent.Logger)
+
+local Builds = {}
+
+function Builds.serialize(slot)
+	local ids = {}
+	for id in pairs(slot.items) do table.insert(ids, id) end
+	table.sort(ids)
+	local idx, items = {}, {}
+	for i, id in ipairs(ids) do
+		local m = slot.items[id]
+		idx[id] = i
+		items[i] = { k = m:GetAttribute("FXKey"), cf = Util.packCF(m:GetPivot()), im = Images.collect(m) }
 	end
-	local minX, maxX = margin + halfWidth, viewport.X - margin - halfWidth
-	local minY, maxY = margin + halfHeight, viewport.Y - margin - halfHeight
-	local x = minX > maxX and viewport.X / 2 or Util.clamp(App.center.X, minX, maxX)
-	local y = minY > maxY and viewport.Y / 2 or Util.clamp(App.center.Y, minY, maxY)
-	App.center = Vector2.new(x, y)
-	App.window.Position = UDim2.fromOffset(x, y)
-
-	App.applyNavMode()
-	Pages.onLayout()
-end
-
-function App.applyNavMode()
-	local compact = App.compact
-	local navHeight = App.navMetrics()
-	App.sidebar.Visible = not compact
-	App.bottomNav.Visible = compact
-	App.bodyLayout.FillDirection = compact and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal
-	App.sidebar.LayoutOrder = 1
-	App.content.LayoutOrder = compact and 1 or 2
-	App.bottomNav.LayoutOrder = 2
-	App.sidebar.Size = UDim2.new(0, App.sidebarWidth, 1, 0)
-	App.bottomNav.Size = UDim2.new(1, 0, 0, navHeight)
-	App.content.Size = compact and UDim2.new(1, 0, 1, -navHeight) or UDim2.new(1, -App.sidebarWidth, 1, 0)
-end
-
-function App.showWindow()
-	if App.destroyed then
-		return
-	end
-	App.window.Visible = true
-	App.windowVisible = true
-	App.launcher.Visible = false
-	App.layout()
-	Pages.onShown(Pages.current)
-end
-
-function App.hideWindow()
-	App.window.Visible = false
-	App.windowVisible = false
-	App.launcher.Visible = true
-	UI.closePopup()
-	UI.hideTooltip()
-end
-
-function App.toggleWindow()
-	if App.windowVisible then
-		App.hideWindow()
-	else
-		App.showWindow()
-	end
-end
-
-function App.setMinimized(value)
-	App.minimized = value
-	if value then
-		App.maximized = false
-	end
-	App.body.Visible = not value
-	UI.closePopup()
-	App.layout()
-end
-
-function App.setMaximized(value)
-	App.maximized = value
-	if value then
-		App.minimized = false
-		App.body.Visible = true
-	end
-	App.layout()
-end
-
-function App.centerWindow()
-	App.centerPending = true
-	App.layout()
-end
-
-function App.resetWindow()
-	App.minimized = false
-	App.maximized = false
-	App.body.Visible = true
-	App.setPref("compact", "auto")
-	App.setPref("windowSize", "medium")
-	App.setPref("locked", false)
-	App.centerWindow()
-end
-
-function App.hideTemporarily(seconds)
-	if App.hideThread then
-		Janitor.cancel(App.hideThread)
-	end
-	App.gui.Enabled = false
-	App.hideThread = Janitor.delay(seconds, function()
-		App.hideThread = nil
-		if App.gui then
-			App.gui.Enabled = true
-		end
-	end)
-end
-
-function App.restoreGui()
-	if App.hideThread then
-		Janitor.cancel(App.hideThread)
-		App.hideThread = nil
-	end
-	if App.gui then
-		App.gui.Enabled = true
-	end
-end
-
-function App.setDebugBounds(value)
-	App.debugBounds = value
-	for _, inst in ipairs(App.window:GetDescendants()) do
-		if inst.Name == "FxieldDebug" and inst:IsA("UIStroke") then
-			inst:Destroy()
+	local wires = {}
+	for _, w in pairs(slot.wires) do
+		if idx[w.a] and idx[w.b] then
+			table.insert(wires, { a = idx[w.a], b = idx[w.b], t = w.type, l = w.label, w = w.width, pa = w.pa, pb = w.pb })
 		end
 	end
-	if not value then
-		return
-	end
-	for _, inst in ipairs(App.window:GetDescendants()) do
-		if inst:IsA("Frame") or inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") or inst:IsA("ScrollingFrame") then
-			if not inst:FindFirstChild("FxieldDebug") then
-				UI.new("UIStroke", {
-					Name = "FxieldDebug",
-					Color = Util.rgb(255, 0, 255),
-					Thickness = 1,
-					ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-					Parent = inst,
-				})
-			end
-		end
-	end
+	return { v = 1, items = items, wires = wires, t = os.time() }
 end
 
-function App.layoutInfo()
-	if not App.window then
-		return "The interface is not built."
-	end
-	local viewport = App.gui.AbsoluteSize
-	return table.concat({
-		("Viewport: %d x %d | Layout: %s | Compact setting: %s"):format(viewport.X, viewport.Y, App.compact and "phone (bottom navigation)" or "wide (sidebar)", Prefs.compact),
-		("Window: %d x %d | Center: %d, %d | Minimized: %s | Maximized: %s"):format(App.size.X, App.size.Y, App.center.X, App.center.Y, tostring(App.minimized), tostring(App.maximized)),
-		("UI scale: %s | Text scale: %s | Touch targets: %s | Touch device: %s"):format(tostring(Prefs.uiScale), tostring(Prefs.textScale), Prefs.touchTargets, tostring(UserInputService.TouchEnabled)),
-	}, "\n")
-end
-
-function App.runLayoutCheck()
-	if not App.window then
-		return "The interface is not built."
-	end
-	local issues = {}
-	local viewport = App.gui.AbsoluteSize
-	local origin = App.gui.AbsolutePosition
-	local position, size = App.window.AbsolutePosition - origin, App.window.AbsoluteSize
-	if position.X < -1 or position.Y < -1 or position.X + size.X > viewport.X + 1 or position.Y + size.Y > viewport.Y + 1 then
-		table.insert(issues, "The window extends outside the screen.")
-	end
-
-	local pairsToCheck = {
-		{ "brand and page title", App.brand, App.pageTitle },
-		{ "page title and window buttons", App.pageTitle, App.headerControls },
-	}
-	if App.compact then
-		table.insert(pairsToCheck, { "content and bottom navigation", App.content, App.bottomNav })
-	else
-		table.insert(pairsToCheck, { "sidebar and content", App.sidebar, App.content })
-	end
-	if App.body.Visible then
-		for _, item in ipairs(pairsToCheck) do
-			if Util.rectsOverlap(item[2], item[3]) then
-				table.insert(issues, "Overlap: " .. item[1] .. ".")
-			end
-		end
-	end
-
-	local spills = 0
-	for _, inst in ipairs(App.window:GetDescendants()) do
-		if (inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox")) and inst.AbsoluteSize.X > 0 and Util.isShown(inst, App.window) then
-			if not inst.TextWrapped and inst.TextTruncate == Enum.TextTruncate.None and inst.TextBounds.X > inst.AbsoluteSize.X + 2 then
-				spills += 1
-				if spills <= 6 then
-					table.insert(issues, "Text spills out of its box: " .. inst.Name .. " (" .. inst.Text:sub(1, 24) .. ")")
+-- consume=false: items were already paid for (autosave restore)
+function Builds.restore(slot, owner, data, consume)
+	local report = { placed = 0, missing = {}, imagesSkipped = 0, wiresSkipped = 0 }
+	local map = {}
+	for i, it in ipairs(data.items or {}) do
+		local cf = Util.unpackCF(it.cf)
+		if cf then
+			local ok, res = Placement.place(slot, owner, it.k, cf, consume)
+			if ok then
+				map[i] = res
+				report.placed += 1
+				for _, im in ipairs(it.im or {}) do
+					local iok = Images.apply(owner, slot, res, im.p, im.f, im.a)
+					if not iok then report.imagesSkipped += 1 end
 				end
-			end
-		end
-	end
-
-	for name, page in pairs(Pages.frames) do
-		if page.Visible and page.AbsoluteCanvasSize.X > page.AbsoluteSize.X + 2 then
-			table.insert(issues, "The " .. name .. " page scrolls sideways.")
-		end
-	end
-
-	local mode = App.compact and "phone layout" or "wide layout"
-	if #issues == 0 then
-		return ("Layout check passed (%s, viewport %d x %d): window inside the screen, no overlaps, no text spill."):format(mode, viewport.X, viewport.Y)
-	end
-	return ("Layout check found %d issue(s) (%s):\n%s"):format(#issues, mode, table.concat(issues, "\n"))
-end
-
-function View.restore()
-	if not View.defaults then
-		return
-	end
-	pcall(function()
-		local camera = Session.camera()
-		if camera then
-			camera.FieldOfView = View.defaults.fov
-		end
-		LocalPlayer.CameraMinZoomDistance = View.defaults.zoomMin
-		LocalPlayer.CameraMaxZoomDistance = View.defaults.zoomMax
-		LocalPlayer.CameraMode = View.defaults.cameraMode
-		LocalPlayer.DevCameraOcclusionMode = View.defaults.occlusion
-		LocalPlayer.DevEnableMouseLock = View.defaults.mouseLock
-	end)
-end
-
-function App.destroy()
-	if App.destroyed then
-		return
-	end
-	App.destroyed = true
-	UI.closePopup()
-	UI.hideTooltip()
-	View.restore()
-	Janitor.cleanup()
-	if App.gui then
-		App.gui:Destroy()
-		App.gui = nil
-	end
-	PlayerGui:SetAttribute(Config.RunningAttribute, nil)
-end
-
-function Pages.createPage(name, parent)
-	local page = UI.new("ScrollingFrame", {
-		Name = name .. "Page",
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Size = UDim2.fromScale(1, 1),
-		Visible = false,
-		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollingDirection = Enum.ScrollingDirection.Y,
-		ScrollBarThickness = UserInputService.TouchEnabled and 3 or 5,
-		Parent = parent,
-	})
-	UI.padding(page, 14, 12, 14, 14)
-	UI.list(page, 12)
-	Pages.frames[name] = page
-	return page
-end
-
-function Pages.styleNav()
-	for name, entry in pairs(Pages.navButtons) do
-		local selected = name == Pages.current
-		Theme.bind(entry.sidebar, "BackgroundColor3", selected and "surface3" or "surface")
-		Theme.bind(entry.sidebarLabel, "TextColor3", selected and "text" or "textDim")
-		Theme.bind(entry.sidebarBadge, "BackgroundColor3", selected and "accent" or "surface3")
-		Theme.bind(entry.sidebarBadge, "TextColor3", selected and "accentText" or "textDim")
-		Theme.bind(entry.bottomLabel, "TextColor3", selected and "accent" or "textDim")
-		Theme.bind(entry.bottomBadge, "BackgroundColor3", selected and "accent" or "surface3")
-		Theme.bind(entry.bottomBadge, "TextColor3", selected and "accentText" or "textDim")
-	end
-end
-
-function Pages.show(name)
-	if not Pages.frames[name] then
-		return
-	end
-	Pages.current = name
-	for pageName, frame in pairs(Pages.frames) do
-		frame.Visible = pageName == name
-	end
-	App.pageTitle.Text = name
-	Pages.styleNav()
-	if App.windowVisible then
-		Pages.onShown(name)
-	end
-end
-
-function Pages.onShown(name)
-	if name == "Search" then
-		Pages.ensureCommandRows()
-	elseif name == "Player" then
-		Pages.refreshPlayers()
-	elseif name == "Home" then
-		Pages.refreshStatus()
-	elseif name == "Themes" then
-		Pages.refreshThemes()
-	elseif name == "Waypoints" then
-		Pages.refreshWaypoints()
-	elseif name == "History" then
-		Pages.refreshHistoryPage()
-	elseif name == "Compatibility" then
-		Pages.refreshCompatibility()
-	end
-end
-
-function Pages.onLayout()
-	Pages.styleNav()
-end
-
-function Pages.buildNav()
-	local descriptions = {
-		Home = "Command console and quick tools",
-		Commands = "Search every command",
-		Settings = "Appearance, layout, keys",
-		Themes = "Preview and apply themes",
-		Help = "How Fxield works",
-		Players = "Read-only player list",
-	}
-	for index, name in ipairs(Pages.names) do
-		local entry = {}
-
-		entry.sidebar = UI.new("TextButton", {
-			Name = "Nav" .. name,
-			Text = "",
-			AutoButtonColor = true,
-			Size = UDim2.new(1, 0, 0, 44),
-			LayoutOrder = index,
-			Parent = App.sidebar,
-		})
-		UI.corner(entry.sidebar, 0.7)
-		Style.registerTouch(entry.sidebar, 44)
-		entry.sidebarBadge = UI.new("TextLabel", {
-			Name = "Badge",
-			Text = Pages.badges[name],
-			Size = UDim2.fromOffset(26, 26),
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 10, 0.5, 0),
-			Parent = entry.sidebar,
-		})
-		Style.registerText(entry.sidebarBadge, 13, "bold")
-		UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = entry.sidebarBadge })
-		entry.sidebarLabel = UI.new("TextLabel", {
-			Name = "Label",
-			BackgroundTransparency = 1,
-			Text = name,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextWrapped = false,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Position = UDim2.new(0, 46, 0, 0),
-			Size = UDim2.new(1, -52, 1, 0),
-			Parent = entry.sidebar,
-		})
-		Style.registerText(entry.sidebarLabel, 14, "medium")
-		entry.sidebar.Activated:Connect(function()
-			Pages.show(name)
-		end)
-		UI.tooltip(entry.sidebar, descriptions[name])
-
-		entry.bottom = UI.new("TextButton", {
-			Name = "NavBottom" .. name,
-			Text = "",
-			AutoButtonColor = false,
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1 / #Pages.names, 0, 1, 0),
-			LayoutOrder = index,
-			Parent = App.bottomNav,
-		})
-		entry.bottomBadge = UI.new("TextLabel", {
-			Name = "Badge",
-			Text = Pages.badges[name],
-			Size = UDim2.fromOffset(24, 24),
-			AnchorPoint = Vector2.new(0.5, 0),
-			Position = UDim2.new(0.5, 0, 0, 7),
-			Parent = entry.bottom,
-		})
-		Style.registerText(entry.bottomBadge, 12, "bold")
-		UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = entry.bottomBadge })
-		entry.bottomLabel = UI.new("TextLabel", {
-			Name = "Label",
-			BackgroundTransparency = 1,
-			Text = Pages.shortNames[name],
-			TextWrapped = false,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			AnchorPoint = Vector2.new(0, 1),
-			Position = UDim2.new(0, 0, 1, -5),
-			Size = UDim2.new(1, 0, 0, 18),
-			Parent = entry.bottom,
-		})
-		Style.registerText(entry.bottomLabel, 11, "medium")
-		entry.bottom.Activated:Connect(function()
-			Pages.show(name)
-		end)
-
-		Pages.navButtons[name] = entry
-	end
-	local note = UI.label(App.sidebar, "Client only. Nothing here changes the shared game.", 11, "textDim", "regular", { LayoutOrder = 99 })
-	note.Size = UDim2.new(1, 0, 0, 0)
-end
-
-function Pages.appendOutput(text, kind)
-	local output = Pages.output
-	if not output or not output.Parent then
-		return
-	end
-	local roles = { echo = "textDim", output = "text", error = "danger", warning = "warning" }
-	Pages.lineCount = (Pages.lineCount or 0) + 1
-	UI.label(output, text, 13, roles[kind] or "text", "mono", { LayoutOrder = Pages.lineCount })
-	local lines = {}
-	for _, child in ipairs(output:GetChildren()) do
-		if child:IsA("TextLabel") then
-			table.insert(lines, child)
-		end
-	end
-	if #lines > Config.MaxOutputLines then
-		local oldest = lines[1]
-		for _, line in ipairs(lines) do
-			if line.LayoutOrder < oldest.LayoutOrder then
-				oldest = line
-			end
-		end
-		oldest:Destroy()
-	end
-	task.defer(function()
-		if output.Parent then
-			output.CanvasPosition = Vector2.new(0, output.AbsoluteCanvasSize.Y)
-		end
-	end)
-end
-
-function Pages.clearOutput()
-	if not Pages.output then
-		return
-	end
-	for _, child in ipairs(Pages.output:GetChildren()) do
-		if child:IsA("TextLabel") then
-			child:Destroy()
-		end
-	end
-end
-
-function Pages.refreshSuggestions()
-	local box, area, hint = Pages.input, Pages.suggestionArea, Pages.hintLabel
-	if not box or not area then
-		return
-	end
-	for _, child in ipairs(area:GetChildren()) do
-		if child:IsA("TextButton") then
-			child:Destroy()
-		end
-	end
-	if not Prefs.autocomplete then
-		hint.Visible = false
-		return
-	end
-	local list, hintText = Console.suggest(box.Text)
-	hint.Text = hintText or ""
-	hint.Visible = hintText ~= nil
-	for index, def in ipairs(list) do
-		local button = UI.button(area, def.Name .. "  -  " .. def.Description, function()
-			box.Text = def.Name .. " "
-			if UserInputService.KeyboardEnabled then
-				box:CaptureFocus()
-			end
-		end, "ghost", { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = index, TextXAlignment = Enum.TextXAlignment.Left })
-		UI.padding(button, 10, 0)
-	end
-end
-
-function Pages.submitInput()
-	local box = Pages.input
-	local text = box.Text
-	if Util.trim(text) == "" then
-		return
-	end
-	box.Text = ""
-	App.historyIndex = 0
-	Console.execute(text, "user")
-	if UserInputService.KeyboardEnabled and not UserInputService.TouchEnabled then
-		box:CaptureFocus()
-	end
-end
-
-function Pages.badgeLine(parent, text, order)
-	return UI.label(parent, text, 13, "textDim", "regular", { LayoutOrder = order })
-end
-
-function Pages.setDemoBalance(amount)
-	Pages.demoBalance = amount
-	if Pages.demoLabel then
-		Pages.demoLabel.Text = "Demo balance: $" .. Util.formatNumber(amount)
-	end
-end
-
-function Pages.setColorPreview(color, hex)
-	if Pages.colorSwatch then
-		Pages.colorSwatch.BackgroundColor3 = color
-		Pages.colorLabel.Text = hex
-	end
-end
-
-function Pages.refreshStatus()
-	if not Pages.statusLabel then
-		return
-	end
-	local viewport = App.gui and App.gui.AbsoluteSize or Vector2.new(0, 0)
-	local ms = Session.pingMs()
-	Pages.statusLabel.Text = table.concat({
-		("Theme: %s | Accent: %s"):format(Theme.name, Prefs.accent == "" and "theme default" or Prefs.accent),
-		("Layout: %s | Viewport: %d x %d | UI scale: %s"):format(App.compact and "phone" or "wide", viewport.X, viewport.Y, tostring(Prefs.uiScale)),
-		("Input: %s"):format(Session.platform()),
-		("Ping: %s | Players: %d of %d"):format(ms and (math.floor(ms + 0.5) .. " ms") or "n/a", #Players:GetPlayers(), Players.MaxPlayers),
-		("Session: %s | Commands: %d"):format(Util.formatDuration(os.clock() - Session.startClock), #Registry.list),
-	}, "\n")
-end
-
-function Pages.refreshFavorites()
-	if Pages.commandRows then
-		for name, entry in pairs(Pages.commandRows) do
-			local isFavorite = Registry.favorites[name] == true
-			entry.fav.Text = isFavorite and "Faved" or "Fav"
-			Theme.bind(entry.fav, "BackgroundColor3", isFavorite and "accent" or "surface3")
-			Theme.bind(entry.fav, "TextColor3", isFavorite and "accentText" or "text")
-		end
-		if Pages.categoryFilter == "Favorites" then
-			Pages.filterCommands()
-		end
-	end
-	local area = Pages.favoriteArea
-	if not area then
-		return
-	end
-	for _, child in ipairs(area:GetChildren()) do
-		if child:IsA("GuiObject") then
-			child:Destroy()
-		end
-	end
-	local names = {}
-	for name in pairs(Registry.favorites) do
-		table.insert(names, name)
-	end
-	table.sort(names)
-	if #names == 0 then
-		UI.label(area, "No favorites yet. Tap Fav on a command in the Commands page.", 13, "textDim", "regular", { LayoutOrder = 1 })
-		return
-	end
-	for index, name in ipairs(names) do
-		UI.chip(area, name, false, function()
-			Console.execute(name, "button")
-		end).LayoutOrder = index
-	end
-end
-
-function Pages.buildHome(page)
-	local _, welcome = UI.card(page, "Welcome to Fxield", "A polished toolbox that runs on your own device.", 1)
-	Pages.badgeLine(welcome, "Client only: it never changes the shared game or other players.", 1)
-	Pages.badgeLine(welcome, "Preferences last for this session only; nothing is saved.", 2)
-	Pages.badgeLine(welcome, "Owner label: " .. Config.OwnerLabel .. " (display only, grants nothing).", 3)
-
-	local _, consoleBody = UI.card(page, "Run a command", "Type a command and press Enter or Run. Try: help, theme violet, calc 2 + 2", 2)
-	local row = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = consoleBody })
-	local rowLayout = UI.list(row, 8, true)
-	rowLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-	local box = UI.input(row, "Command", "", function(_, enterPressed)
-		if enterPressed then
-			Pages.submitInput()
-		end
-	end)
-	box.Name = "CommandInput"
-	box.Size = UDim2.new(1, -96, 0, 40)
-	box.Font = Enum.Font.Code
-	Pages.input = box
-	UI.button(row, "Run", Pages.submitInput, "primary", { Size = UDim2.fromOffset(88, 40), LayoutOrder = 2 })
-	Janitor.connect(box:GetPropertyChangedSignal("Text"), Pages.refreshSuggestions)
-
-	Pages.hintLabel = UI.label(consoleBody, "", 12, "accent", "mono", { LayoutOrder = 2, Visible = false })
-	Pages.suggestionArea = UI.new("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		LayoutOrder = 3,
-		Parent = consoleBody,
-	})
-	UI.list(Pages.suggestionArea, 4)
-
-	local output = UI.new("ScrollingFrame", {
-		Name = "Output",
-		Size = UDim2.new(1, 0, 0, 190),
-		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollBarThickness = 4,
-		BorderSizePixel = 0,
-		LayoutOrder = 4,
-		Parent = consoleBody,
-	})
-	Theme.bind(output, "BackgroundColor3", "surface2")
-	UI.corner(output, 0.6)
-	UI.padding(output, 10)
-	UI.list(output, 3)
-	Pages.output = output
-	for _, entry in ipairs(Console.buffer) do
-		Pages.appendOutput(entry.text, entry.kind)
-	end
-
-	local tools = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 5, Parent = consoleBody })
-	UI.list(tools, 8, true)
-	UI.button(tools, "Clear", function()
-		Console.execute("clear", "button")
-	end, "default", { Size = UDim2.new(0.33, -6, 0, 38), LayoutOrder = 1 })
-	UI.button(tools, "History", function()
-		Console.execute("history", "button")
-	end, "default", { Size = UDim2.new(0.33, -6, 0, 38), LayoutOrder = 2 })
-	UI.button(tools, "Help", function()
-		Console.execute("help", "button")
-	end, "default", { Size = UDim2.new(0.34, -6, 0, 38), LayoutOrder = 3 })
-
-	local _, favoriteBody = UI.card(page, "Favorites", "One tap runs a favorite command.", 3)
-	Pages.favoriteArea = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = favoriteBody })
-	UI.wrapList(Pages.favoriteArea, 6)
-	Pages.refreshFavorites()
-
-	local _, statusBody = UI.card(page, "Status", "A snapshot of this session.", 4)
-	Pages.statusLabel = UI.label(statusBody, "", 12, "text", "mono", { LayoutOrder = 1 })
-	UI.button(statusBody, "Refresh", Pages.refreshStatus, "default", { Size = UDim2.new(1, 0, 0, 38), LayoutOrder = 2 })
-
-	local _, toolsBody = UI.card(page, "Color preview", "Try: colorpreview #8B5CF6", 5)
-	local swatchRow = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40), Parent = toolsBody })
-	local swatchLayout = UI.list(swatchRow, 10, true)
-	swatchLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-	Pages.colorSwatch = UI.new("Frame", { Size = UDim2.fromOffset(40, 40), BackgroundColor3 = Theme.color("accent"), Parent = swatchRow })
-	UI.corner(Pages.colorSwatch, 0.6)
-	UI.stroke(Pages.colorSwatch, "border", 1)
-	Pages.colorLabel = UI.label(swatchRow, "#8B5CF6", 14, "text", "mono", { Size = UDim2.new(1, -52, 0, 40), AutomaticSize = Enum.AutomaticSize.None, TextYAlignment = Enum.TextYAlignment.Center, LayoutOrder = 2 })
-
-	local _, demoBody = UI.card(page, "20M Demo Preview", "A local, clearly labeled preview. It is not real game currency.", 6)
-	Pages.demoLabel = UI.label(demoBody, "Demo balance: $0", 22, "accent", "bold", { LayoutOrder = 1 })
-	local demoButtons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = demoBody })
-	UI.list(demoButtons, 8, true)
-	UI.button(demoButtons, "20M Demo Preview", function()
-		Console.execute("demo20m", "button")
-	end, "primary", { Size = UDim2.new(0.6, -4, 0, 40), LayoutOrder = 1 })
-	UI.button(demoButtons, "Reset", function()
-		Console.execute("demoreset", "button")
-	end, "default", { Size = UDim2.new(0.4, -4, 0, 40), LayoutOrder = 2 })
-	Pages.badgeLine(demoBody, "Demo only. Fxield cannot change the real money in Lumber Tycoon 2 or any other game; that lives on the game's server.", 3)
-	local applyButton = UI.button(demoBody, "Apply to game", nil, "default", { Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 4 })
-	UI.setEnabled(applyButton, false)
-	Pages.badgeLine(demoBody, "Unavailable: it would need an authorized server API in an experience you own.", 5)
-	Pages.setDemoBalance(0)
-end
-
-function Pages.filterCommands()
-	if not Pages.commandOrder then
-		return
-	end
-	local needle = (Pages.commandSearch and Pages.commandSearch.Text or ""):lower()
-	local shown = 0
-	for _, entry in ipairs(Pages.commandOrder) do
-		local def = entry.def
-		local matches = true
-		if Pages.categoryFilter == "Favorites" then
-			matches = Registry.favorites[def.Name] == true
-		elseif Pages.categoryFilter ~= "All" then
-			matches = def.Category == Pages.categoryFilter
-		end
-		if matches and needle ~= "" then
-			local haystack = (def.Name .. " " .. table.concat(def.Aliases, " ") .. " " .. def.Category .. " " .. def.Description):lower()
-			matches = haystack:find(needle, 1, true) ~= nil
-		end
-		entry.frame.Visible = matches
-		if matches then
-			shown += 1
-		end
-	end
-	Pages.commandCount.Text = ("%d of %d commands"):format(shown, #Pages.commandOrder)
-end
-
-function Pages.buildCommandRow(def, order)
-	local frame = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order, Parent = Pages.commandList })
-	Theme.bind(frame, "BackgroundColor3", "surface")
-	App.glass[frame] = true
-	UI.corner(frame, 0.7)
-	UI.stroke(frame, "border", 1)
-	UI.padding(frame, 12)
-	UI.list(frame, 6)
-
-	local top = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = 1, Parent = frame })
-	local name = UI.new("TextLabel", {
-		BackgroundTransparency = 1,
-		Text = def.Name,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextWrapped = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Size = UDim2.new(1, -64, 1, 0),
-		Parent = top,
-	})
-	Style.registerText(name, 16, "bold")
-	Theme.bind(name, "TextColor3", def.Unavailable and "textDim" or "accent")
-	local fav = UI.button(top, "Fav", function()
-		Registry.toggleFavorite(def.Name)
-	end, "default", { Size = UDim2.fromOffset(56, 30), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0) })
-
-	UI.label(frame, def.Usage, 12, "textDim", "mono", { LayoutOrder = 2 })
-	UI.label(frame, (def.Unavailable and "Needs server: " or "") .. def.Description, 13, def.Unavailable and "warning" or "text", "regular", { LayoutOrder = 3 })
-	if #def.Aliases > 0 then
-		UI.label(frame, "Aliases: " .. table.concat(def.Aliases, ", "), 12, "textDim", "regular", { LayoutOrder = 4 })
-	end
-
-	local needsArguments = false
-	for _, spec in ipairs(def.Args) do
-		if not spec.opt then
-			needsArguments = true
-		end
-	end
-	local buttons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 5, Parent = frame })
-	UI.list(buttons, 8, true)
-	UI.button(buttons, "Use", function()
-		Pages.show("Home")
-		Pages.input.Text = def.Name .. " "
-		if UserInputService.KeyboardEnabled and not UserInputService.TouchEnabled then
-			Pages.input:CaptureFocus()
-		end
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 1 })
-	local run = UI.button(buttons, "Run", function()
-		Console.execute(def.Name, "button")
-	end, "primary", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 2 })
-	if def.Unavailable or needsArguments then
-		UI.setEnabled(run, false)
-		run.Text = def.Unavailable and "Unavailable" or "Needs input"
-	end
-
-	local entry = { def = def, frame = frame, fav = fav }
-	Pages.commandRows[def.Name] = entry
-	table.insert(Pages.commandOrder, entry)
-end
-
-function Pages.ensureCommandRows()
-	if Pages.commandsBuilding or Pages.commandsBuilt then
-		return
-	end
-	Pages.commandsBuilding = true
-	local index = 1
-	local function step()
-		if App.destroyed or not Pages.commandList then
-			return
-		end
-		local stop = math.min(index + 14, #Registry.list)
-		for i = index, stop do
-			Pages.buildCommandRow(Registry.list[i], i)
-		end
-		index = stop + 1
-		Pages.filterCommands()
-		if index <= #Registry.list then
-			Janitor.delay(0.02, step)
-		else
-			Pages.commandsBuilding = false
-			Pages.commandsBuilt = true
-			Pages.refreshFavorites()
-		end
-	end
-	step()
-end
-
-function Pages.buildCommands(page)
-	Pages.commandRows = {}
-	Pages.commandOrder = {}
-	Pages.categoryFilter = "All"
-
-	local search = UI.input(page, "Search commands, aliases or descriptions", "", nil)
-	search.LayoutOrder = 1
-	Pages.commandSearch = search
-	Janitor.connect(search:GetPropertyChangedSignal("Text"), Pages.filterCommands)
-
-	local chips = UI.new("ScrollingFrame", {
-		Name = "Categories",
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 42),
-		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.X,
-		ScrollingDirection = Enum.ScrollingDirection.X,
-		ScrollBarThickness = 0,
-		LayoutOrder = 2,
-		Parent = page,
-	})
-	local chipLayout = UI.list(chips, 6, true)
-	chipLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-	local renderers = {}
-	local function select(name)
-		Pages.categoryFilter = name
-		for chipName, render in pairs(renderers) do
-			render(chipName == name)
-		end
-		Pages.filterCommands()
-	end
-	local names = { "All", "Favorites" }
-	for _, category in ipairs(Registry.categoryOrder) do
-		table.insert(names, category)
-	end
-	for index, name in ipairs(names) do
-		local chip, render = UI.chip(chips, name, name == "All", function()
-			select(name)
-		end)
-		chip.LayoutOrder = index
-		renderers[name] = render
-	end
-
-	Pages.commandCount = UI.label(page, "Loading commands...", 12, "textDim", "regular", { LayoutOrder = 3 })
-	Pages.commandList = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4, Parent = page })
-	UI.list(Pages.commandList, 8)
-end
-
-function Pages.toggleSetting(parent, title, description, key, onChange)
-	local row = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = parent })
-	local layout = UI.list(row, 12, true)
-	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	local text = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -64, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = row })
-	UI.list(text, 2)
-	UI.label(text, title, 14, "text", "medium", { LayoutOrder = 1 })
-	if description then
-		UI.label(text, description, 12, "textDim", "regular", { LayoutOrder = 2 })
-	end
-	local control = UI.toggle(row, key and Prefs[key] or false, function(value)
-		if key then
-			App.setPref(key, value)
-		end
-		if onChange then
-			onChange(value)
-		end
-	end)
-	control.instance.LayoutOrder = 2
-	if key then
-		App.controls[key] = control
-	end
-	return control
-end
-
-function Pages.sliderSetting(parent, title, description, key, min, max, step, format, applyOnRelease)
-	local row = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = parent })
-	UI.list(row, 4)
-	UI.label(row, title, 14, "text", "medium", { LayoutOrder = 1 })
-	if description then
-		UI.label(row, description, 12, "textDim", "regular", { LayoutOrder = 2 })
-	end
-	local control
-	if applyOnRelease then
-		control = UI.slider(row, min, max, step, Prefs[key], nil, format, function(value)
-			App.setPref(key, value)
-		end)
-	else
-		control = UI.slider(row, min, max, step, Prefs[key], function(value)
-			App.setPref(key, value)
-		end, format)
-	end
-	control.instance.LayoutOrder = 3
-	App.controls[key] = control
-	return control
-end
-
-function Pages.dropdownSetting(parent, title, description, key, options)
-	local row = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = parent })
-	UI.list(row, 4)
-	UI.label(row, title, 14, "text", "medium", { LayoutOrder = 1 })
-	if description then
-		UI.label(row, description, 12, "textDim", "regular", { LayoutOrder = 2 })
-	end
-	local control = UI.dropdown(row, options, Prefs[key], function(value)
-		App.setPref(key, value)
-	end)
-	control.instance.LayoutOrder = 3
-	App.controls[key] = control
-	return control
-end
-
-function App.resetAllSettings()
-	Theme.cancelPreview()
-	for key, value in pairs(PrefDefaults) do
-		App.setPref(key, value)
-	end
-	App.minimized = false
-	App.maximized = false
-	App.body.Visible = true
-	App.centerWindow()
-	Notify.show("success", "All settings were reset to their defaults.")
-end
-
-function Pages.buildSettings(page)
-	local _, appearance = UI.card(page, "Appearance", "Changes apply immediately for this session.", 1)
-	Pages.sliderSetting(appearance, "Interface scale", "Makes the whole window larger or smaller. Applies when you let go.", "uiScale", 0.7, 1.6, 0.05, function(v)
-		return ("%.2fx"):format(v)
-	end, true)
-	Pages.sliderSetting(appearance, "Text size", "Scales every piece of text.", "textScale", 0.8, 1.6, 0.05, function(v)
-		return ("%.2fx"):format(v)
-	end)
-	Pages.sliderSetting(appearance, "Window transparency", "Lets a little of the game show through panels.", "transparency", 0, 0.5, 0.05, function(v)
-		return ("%d%%"):format(v * 100)
-	end)
-	Pages.sliderSetting(appearance, "Corner rounding", "How round panels and buttons are.", "cornerRadius", 0, 20, 1, function(v)
-		return ("%d px"):format(v)
-	end)
-	Pages.dropdownSetting(appearance, "Font", "Interface font family.", "font", Style.familyOrder)
-
-	local _, layout = UI.card(page, "Layout and touch", "Choose how Fxield fits your screen.", 2)
-	Pages.dropdownSetting(layout, "Layout mode", "Auto uses the phone layout on narrow screens.", "compact", { "auto", "always", "never" })
-	Pages.dropdownSetting(layout, "Window size", "Used on wide screens.", "windowSize", { "small", "medium", "large" })
-	Pages.dropdownSetting(layout, "Touch targets", "Large makes buttons and inputs taller.", "touchTargets", { "normal", "large" })
-	Pages.toggleSetting(layout, "Lock window position", "Stops the window from being dragged.", "locked")
-
-	local _, comfort = UI.card(page, "Motion and hints", nil, 3)
-	Pages.toggleSetting(comfort, "Reduce motion", "Turns off animations.", "reduceMotion")
-	Pages.toggleSetting(comfort, "Tooltips", "Hover hints on desktop.", "tooltips")
-	Pages.toggleSetting(comfort, "Command suggestions", "Suggest commands while you type.", "autocomplete")
-
-	local _, notifications = UI.card(page, "Notifications", "Local toasts for command results.", 4)
-	Pages.toggleSetting(notifications, "Show notifications", nil, "notifications")
-	Pages.sliderSetting(notifications, "Duration", "How long each notification stays.", "notifySeconds", 1, 30, 1, function(v)
-		return ("%d s"):format(v)
-	end)
-	Pages.sliderSetting(notifications, "Maximum on screen", nil, "notifyLimit", 1, 8, 1, function(v)
-		return ("%d"):format(v)
-	end)
-	Pages.dropdownSetting(notifications, "Position", nil, "notifyPosition", { "topright", "topleft", "bottom" })
-
-	local _, keys = UI.card(page, "Keys and commands", nil, 5)
-	Pages.keyButton = UI.button(keys, "", function()
-		App.capturingKey = true
-		Pages.keyButton.Text = "Press a key... (Escape cancels)"
-	end, "default", { Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
-	Pages.refreshKeyButton()
-	UI.label(keys, "Command prefix (optional, up to 3 characters; leave empty for none)", 12, "textDim", "regular", { LayoutOrder = 2 })
-	local prefix = UI.input(keys, "none", Prefs.prefix, function(text)
-		local value = Util.trim(text)
-		if #value > 3 or value:find("%s") then
-			Notify.show("error", "A prefix is at most 3 characters with no spaces.")
-			return
-		end
-		App.setPref("prefix", value)
-	end)
-	prefix.LayoutOrder = 3
-	App.controls.prefix = {
-		set = function(value)
-			prefix.Text = value
-		end,
-	}
-
-	local _, maintenance = UI.card(page, "Checks and reset", nil, 6)
-	UI.button(maintenance, "Run layout check", function()
-		Console.execute("layoutcheck", "button")
-	end, "default", { Size = UDim2.new(1, 0, 0, 40) })
-	Pages.toggleSetting(maintenance, "Debug outlines", "Outline every element to spot overlap.", nil, function(value)
-		App.setDebugBounds(value)
-	end)
-	UI.button(maintenance, "Reset all settings", function()
-		UI.confirm("Reset every Fxield setting to its default?", App.resetAllSettings)
-	end, "danger", { Size = UDim2.new(1, 0, 0, 40) })
-end
-
-function Pages.refreshKeyButton()
-	if Pages.keyButton then
-		Pages.keyButton.Text = "Toggle key: " .. Prefs.toggleKey .. "  (tap to change)"
-	end
-end
-
-function Pages.refreshThemes()
-	if not Pages.themeStatus then
-		return
-	end
-	Pages.themeStatus.Text = "Active theme: " .. Theme.name
-	Pages.previewBanner.Visible = Theme.previewName ~= nil
-	if Theme.previewName then
-		Pages.previewLabel.Text = "Previewing " .. Theme.previewName .. ". Apply keeps it, Cancel goes back."
-	end
-	for name, entry in pairs(Pages.themeRows) do
-		local isActive = name == Theme.name
-		entry.stroke.Thickness = isActive and 2 or 1
-		Theme.bind(entry.stroke, "Color", isActive and "accent" or "border")
-		entry.apply.Text = isActive and "Active" or "Apply"
-		UI.setEnabled(entry.apply, not isActive)
-	end
-end
-
-function Pages.buildThemes(page)
-	Pages.themeRows = {}
-	local _, status = UI.card(page, "Current theme", nil, 1)
-	Pages.themeStatus = UI.label(status, "", 14, "text", "medium", { LayoutOrder = 1 })
-	Pages.previewBanner = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Visible = false, LayoutOrder = 2, Parent = status })
-	Theme.bind(Pages.previewBanner, "BackgroundColor3", "surface3")
-	UI.corner(Pages.previewBanner, 0.6)
-	UI.padding(Pages.previewBanner, 12)
-	UI.list(Pages.previewBanner, 8)
-	Pages.previewLabel = UI.label(Pages.previewBanner, "", 13, "text", "regular", { LayoutOrder = 1 })
-	local bannerButtons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = Pages.previewBanner })
-	UI.list(bannerButtons, 8, true)
-	UI.button(bannerButtons, "Apply", function()
-		Theme.commitPreview()
-	end, "primary", { Size = UDim2.new(0.5, -4, 0, 38), LayoutOrder = 1 })
-	UI.button(bannerButtons, "Cancel", function()
-		Theme.cancelPreview()
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 38), LayoutOrder = 2 })
-
-	local _, list = UI.card(page, "Themes", "Preview first, then apply.", 2)
-	for index, name in ipairs(Theme.order) do
-		local palette = Theme.palettes[name]
-		local row = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = index, Parent = list })
-		Theme.bind(row, "BackgroundColor3", "surface2")
-		UI.corner(row, 0.7)
-		local stroke = UI.stroke(row, "border", 1)
-		UI.padding(row, 12)
-		UI.list(row, 8)
-		local top = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 1, Parent = row })
-		local topLayout = UI.list(top, 8, true)
-		topLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-		for swatchIndex, color in ipairs({ palette.bg, palette.surface3, palette.accent, palette.text }) do
-			local swatch = UI.new("Frame", { Size = UDim2.fromOffset(24, 24), BackgroundColor3 = color, LayoutOrder = swatchIndex, Parent = top })
-			UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = swatch })
-			UI.new("UIStroke", { Color = palette.border, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = swatch })
-		end
-		local label = UI.new("TextLabel", {
-			BackgroundTransparency = 1,
-			Text = name,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextWrapped = false,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Size = UDim2.new(1, -140, 1, 0),
-			LayoutOrder = 5,
-			Parent = top,
-		})
-		Style.registerText(label, 15, "bold")
-		Theme.bind(label, "TextColor3", "text")
-		local buttons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = row })
-		UI.list(buttons, 8, true)
-		UI.button(buttons, "Preview", function()
-			Theme.preview(name)
-		end, "default", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 1 })
-		local apply = UI.button(buttons, "Apply", function()
-			App.setPref("theme", name)
-		end, "primary", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 2 })
-		Pages.themeRows[name] = { stroke = stroke, apply = apply }
-	end
-
-	local _, accent = UI.card(page, "Accent color", "Overrides the accent of any theme.", 3)
-	local grid = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1, Parent = accent })
-	UI.new("UIGridLayout", { CellSize = UDim2.fromOffset(42, 42), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = grid })
-	for index, hex in ipairs({ "#8B5CF6", "#6366F1", "#38BDF8", "#34D399", "#F59E0B", "#F97316", "#EF4444", "#EC4899" }) do
-		local swatch = UI.new("TextButton", { Text = "", BackgroundColor3 = Util.parseHex(hex), LayoutOrder = index, Parent = grid })
-		UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = swatch })
-		swatch.Activated:Connect(function()
-			App.setPref("accent", hex)
-		end)
-	end
-	local hexInput = UI.input(accent, "#RRGGBB", "", function(text)
-		if text == "" then
-			return
-		end
-		local color, normalized = Util.parseHex(text)
-		if not color then
-			Notify.show("error", "Use a hex color such as #8B5CF6.")
-			return
-		end
-		App.setPref("accent", normalized)
-	end)
-	hexInput.LayoutOrder = 2
-	App.controls.accent = {
-		set = function(value)
-			hexInput.Text = value
-		end,
-	}
-	UI.button(accent, "Reset accent", function()
-		App.setPref("accent", "")
-	end, "default", { Size = UDim2.new(1, 0, 0, 38), LayoutOrder = 3 })
-
-	local _, reset = UI.card(page, "Reset", nil, 4)
-	UI.button(reset, "Reset theme and accent", function()
-		Console.execute("themereset", "button")
-	end, "danger", { Size = UDim2.new(1, 0, 0, 40), LayoutOrder = 1 })
-end
-
-function Pages.buildHelp(page)
-	local function section(title, lines, order)
-		local _, body = UI.card(page, title, nil, order)
-		for index, line in ipairs(lines) do
-			UI.label(body, line, 13, "text", "regular", { LayoutOrder = index })
-		end
-	end
-	section("Getting started", {
-		"Type a command on the Home page and press Enter or Run. Type part of a name to see suggestions; tap one to fill it in.",
-		"Browse everything in the Commands page: search, filter by category, tap Use to fill the console or Run to run it at once.",
-		"Up and Down arrows browse your history. Tab completes a command name.",
-	}, 1)
-	section("Writing commands", {
-		"Quotes group words: notify \"hello there\". A backslash escapes a quote inside quotes.",
-		"alias lets you make your own short names, bind runs a command when you press a key, fav stars commands for one-tap use.",
-		"The optional prefix (Settings) is stripped if you type it, so ;theme violet and theme violet both work.",
-	}, 2)
-	section("Keys and touch", {
-		"Desktop: the toggle key (default RightControl) shows or hides Fxield. Change it in Settings or with togglekey.",
-		"Phone: tap the round F button to reopen. On narrow screens navigation moves to a bar at the bottom, and Touch targets can make buttons larger.",
-		"Drag the title bar to move the window. Use - to minimize, [] to maximize and x to hide.",
-	}, 3)
-	section("What Fxield cannot do", {
-		"Fxield is one client script. It cannot kick, announce, teleport or heal other players, change shared lighting or gravity, edit game configuration, or change any game's money. Those commands are listed as Needs server and are disabled.",
-		"The 20M Demo Preview only changes a label inside Fxield. It is not real currency and nothing is sent to any game.",
-		"Preferences, history, aliases and binds last for this session only. There is nowhere safe to save them from a client script.",
-	}, 4)
-	section("Checking the layout", {
-		"layoutcheck verifies the window fits the screen and that no text spills out or overlaps. debugbounds outlines every element. layoutinfo shows the current mode and sizes.",
-		"unload removes Fxield completely, restoring camera preferences and removing visual filters.",
-	}, 5)
-end
-
-function Pages.markPlayersDirty()
-	Pages.playersDirty = true
-	if App.windowVisible and Pages.current == "Player" and not Pages.playersPending then
-		Pages.playersPending = true
-		Janitor.delay(0.25, function()
-			Pages.playersPending = false
-			Pages.refreshPlayers()
-		end)
-	end
-end
-
-function Pages.refreshPlayers()
-	local list = Pages.playerList
-	if not list then
-		return
-	end
-	Pages.playersDirty = false
-	for _, child in ipairs(list:GetChildren()) do
-		if child:IsA("GuiObject") then
-			child:Destroy()
-		end
-	end
-	local needle = (Pages.playerSearch and Pages.playerSearch.Text or ""):lower()
-	local shown = 0
-	local players = Players:GetPlayers()
-	table.sort(players, function(a, b)
-		return a.DisplayName:lower() < b.DisplayName:lower()
-	end)
-	for index, player in ipairs(players) do
-		local haystack = (player.Name .. " " .. player.DisplayName):lower()
-		if needle == "" or haystack:find(needle, 1, true) then
-			shown += 1
-			local row = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = index, Parent = list })
-			Theme.bind(row, "BackgroundColor3", "surface")
-			App.glass[row] = true
-			UI.corner(row, 0.7)
-			UI.stroke(row, "border", 1)
-			UI.padding(row, 12)
-			UI.list(row, 3)
-			UI.label(row, player.DisplayName .. (player == LocalPlayer and "  (you)" or ""), 15, "text", "bold", { LayoutOrder = 1 })
-			UI.label(row, "@" .. player.Name .. "  |  id " .. player.UserId, 12, "textDim", "mono", { LayoutOrder = 2 })
-			UI.label(row, ("Account age %d days  |  Team: %s"):format(player.AccountAge, player.Team and player.Team.Name or "none"), 12, "textDim", "regular", { LayoutOrder = 3 })
-		end
-	end
-	Pages.playerCount.Text = ("%d of %d players shown"):format(shown, #players)
-end
-
-function Pages.buildPlayers(page)
-	local search = UI.input(page, "Search players", "", nil)
-	search.LayoutOrder = 1
-	Pages.playerSearch = search
-	Janitor.connect(search:GetPropertyChangedSignal("Text"), Pages.refreshPlayers)
-	Pages.playerCount = UI.label(page, "", 12, "textDim", "regular", { LayoutOrder = 2 })
-	UI.label(page, "Read-only. Fxield shows public information only and cannot act on other players.", 12, "textDim", "regular", { LayoutOrder = 3 })
-	Pages.playerList = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4, Parent = page })
-	UI.list(Pages.playerList, 8)
-end
-
-function Pages.quickAction(parent, title, description, buttonText, commandLine, order, style)
-	local row = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order, Parent = parent })
-	Theme.bind(row, "BackgroundColor3", "surface2")
-	UI.corner(row, 0.7)
-	UI.padding(row, 12)
-	local layout = UI.list(row, 10, true)
-	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	local text = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -112, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = row })
-	UI.list(text, 2)
-	UI.label(text, title, 14, "text", "medium", { LayoutOrder = 1 })
-	if description then
-		UI.label(text, description, 12, "textDim", "regular", { LayoutOrder = 2 })
-	end
-	local button = UI.button(row, buttonText, function()
-		Console.execute(commandLine, "button")
-	end, style or "default", { Size = UDim2.fromOffset(100, 36), LayoutOrder = 2 })
-	return row, button
-end
-
-function Pages.quickSlider(parent, title, description, order, min, max, step, value, format, onRelease)
-	local row = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order, Parent = parent })
-	Theme.bind(row, "BackgroundColor3", "surface2")
-	UI.corner(row, 0.7)
-	UI.padding(row, 12)
-	UI.list(row, 6)
-	UI.label(row, title, 14, "text", "medium", { LayoutOrder = 1 })
-	if description then
-		UI.label(row, description, 12, "textDim", "regular", { LayoutOrder = 2 })
-	end
-	local control = UI.slider(row, min, max, step, value, nil, format, onRelease)
-	control.instance.LayoutOrder = 3
-	return control
-end
-
-function Pages.buildMovement(page)
-	local _, info = UI.card(page, "Movement", "Fxield only changes your own camera and viewing preferences. It does not include noclip, fly, speed hacks, infinite jump or gravity changes, because those bypass a game's intended physics and movement, which is cheating in most experiences.", 1)
-	Pages.badgeLine(info, "Legitimate camera options are below. See Help for the full list of what is intentionally left out.", 1)
-
-	local _, fovBody = UI.card(page, "Field of view", "Your own camera only (30 to 120).", 2)
-	local fovRow = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 32), Parent = fovBody })
-	Pages.movementControls = Pages.movementControls or {}
-	Pages.movementControls.fov = UI.slider(fovRow, 30, 120, 1, (Session.camera() and Session.camera().FieldOfView) or 70, function(value)
-		Console.execute("fov " .. tostring(math.floor(value + 0.5)), "slider")
-	end, function(v)
-		return tostring(math.floor(v + 0.5))
-	end)
-	UI.button(fovBody, "Reset field of view", function()
-		Console.execute("fovreset", "button")
-	end, "default", { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 2 })
-
-	local _, zoomBody = UI.card(page, "Zoom limits", "How close and how far you may zoom, if this game allows it.", 3)
-	UI.button(zoomBody, "Reset zoom limits", function()
-		Console.execute("zoomreset", "button")
-	end, "default", { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 1 })
-
-	local _, styleBody = UI.card(page, "Camera style", nil, 4)
-	local styleRow = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = styleBody })
-	UI.list(styleRow, 8, true)
-	UI.button(styleRow, "Classic (3rd person)", function()
-		Console.execute("camerastyle classic", "button")
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 38), LayoutOrder = 1 })
-	UI.button(styleRow, "First person", function()
-		Console.execute("camerastyle firstperson", "button")
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 38), LayoutOrder = 2 })
-	local lockRow = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = styleBody })
-	UI.list(lockRow, 8, true)
-	UI.button(lockRow, "Allow shift lock", function()
-		Console.execute("shiftlock on", "button")
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 38), LayoutOrder = 1 })
-	UI.button(lockRow, "Disallow shift lock", function()
-		Console.execute("shiftlock off", "button")
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 38), LayoutOrder = 2 })
-
-	Pages.quickAction(page, "Point camera at yourself", "Useful if the camera gets stuck.", "Reset", "resetview", 5)
-	Pages.quickAction(page, "Restore every camera setting", "Field of view, zoom, style and occlusion.", "Restore", "camerareset", 6, "danger")
-end
-
-function Pages.showWaypointMarker(point)
-	local layer = App.windowLayer
-	for _, marker in pairs(Session.waypointMarkers) do
-		marker:Destroy()
-	end
-	table.clear(Session.waypointMarkers)
-	local part = Instance.new("Part")
-	part.Name = "FxieldWaypointMarker"
-	part.Anchored = true
-	part.CanCollide = false
-	part.CanQuery = false
-	part.CanTouch = false
-	part.Transparency = 1
-	part.Size = Vector3.new(1, 1, 1)
-	part.Position = point.position + Vector3.new(0, 3, 0)
-	part.Parent = workspace
-	Janitor.add(part)
-	local billboard = UI.new("BillboardGui", {
-		Adornee = part,
-		Size = UDim2.fromOffset(160, 40),
-		AlwaysOnTop = true,
-		Parent = part,
-	})
-	local label = UI.new("TextLabel", {
-		BackgroundTransparency = 0.25,
-		BackgroundColor3 = Theme.color("surface2"),
-		Text = point.name,
-		Size = UDim2.fromScale(1, 1),
-		Parent = billboard,
-	})
-	Style.registerText(label, 16, "bold")
-	Theme.bind(label, "TextColor3", "accent")
-	UI.corner(label, 0.4)
-	Session.waypointMarkers[part] = part
-	Janitor.delay(20, function()
-		if part.Parent then
-			part:Destroy()
-		end
-		Session.waypointMarkers[part] = nil
-	end)
-	local _ = layer
-end
-
-function Pages.refreshWaypoints()
-	local list = Pages.waypointList
-	if not list then
-		return
-	end
-	for _, child in ipairs(list:GetChildren()) do
-		if child:IsA("GuiObject") then
-			child:Destroy()
-		end
-	end
-	if #Session.waypointOrder == 0 then
-		UI.label(list, "No waypoints saved yet. Save one from the Home console: setwaypoint home", 13, "textDim", "regular", { LayoutOrder = 1 })
-		return
-	end
-	local root = Session.root()
-	for index, key in ipairs(Session.waypointOrder) do
-		local point = Session.waypoints[key]
-		local row = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = index, Parent = list })
-		Theme.bind(row, "BackgroundColor3", "surface2")
-		UI.corner(row, 0.7)
-		UI.padding(row, 12)
-		UI.list(row, 6)
-		UI.label(row, point.name, 15, "text", "bold", { LayoutOrder = 1 })
-		local distanceText = root and ("%.0f studs away"):format((point.position - root.Position).Magnitude) or "distance unknown"
-		UI.label(row, distanceText, 12, "textDim", "regular", { LayoutOrder = 2 })
-		local buttons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = row })
-		UI.list(buttons, 8, true)
-		UI.button(buttons, "Show marker", function()
-			Console.execute("waypoint " .. point.name, "button")
-		end, "primary", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 1 })
-		UI.button(buttons, "Delete", function()
-			UI.confirm("Delete the waypoint '" .. point.name .. "'?", function()
-				Console.execute("deletewaypoint " .. point.name, "button")
-			end)
-		end, "danger", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 2 })
-	end
-end
-
-function Pages.buildWaypoints(page)
-	local _, info = UI.card(page, "Waypoints", "Bookmark your own current position and recall where it was later. This only shows a marker and distance; it never moves you there.", 1)
-	Pages.badgeLine(info, "Teleporting to arbitrary points, mouse-click teleport and wall clipping are left out on purpose.", 1)
-
-	local addRow = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 40), Parent = page })
-	local nameInput = UI.input(addRow, "Waypoint name", "", nil)
-	nameInput.Size = UDim2.new(1, -96, 1, 0)
-	UI.button(addRow, "Save here", function()
-		local name = Util.trim(nameInput.Text)
-		if name == "" then
-			Notify.show("error", "Give the waypoint a name first.")
-			return
-		end
-		Console.execute("setwaypoint " .. name, "button")
-		nameInput.Text = ""
-	end, "primary", { Size = UDim2.fromOffset(88, 40), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0) })
-
-	Pages.waypointList = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = page })
-	UI.list(Pages.waypointList, 8)
-	Pages.refreshWaypoints()
-
-	Pages.quickAction(page, "Clear markers", "Remove any markers shown in the world right now.", "Clear", "clearmarkers", 4)
-	UI.button(page, "Delete all waypoints", function()
-		UI.confirm("Delete every saved waypoint?", function()
-			Console.execute("clearwaypoints", "button")
-		end)
-	end, "danger", { Size = UDim2.new(1, 0, 0, 38), LayoutOrder = 5 })
-end
-
-function Pages.buildVisuals(page)
-	local _, info = UI.card(page, "Visual filters", "Gentle personal display adjustments, like a color filter on your own screen. Fxield does not include wallhacks, ESP, chams or anything that lets you see through walls or see players who should be hidden, because those remove intended gameplay and are unfair to others.", 1)
-	Pages.badgeLine(info, "These never change what any other player sees.", 1)
-
-	local _, satBody = UI.card(page, "Saturation", "-1 (gray) to 1 (vivid).", 2)
-	UI.slider(satBody, -1, 1, 0.05, 0, function(v)
-		Console.execute("fxsaturation " .. tostring(v), "slider")
-	end, function(v)
-		return tostring(Util.round(v, 2))
-	end)
-
-	local _, conBody = UI.card(page, "Contrast", "-1 to 1.", 3)
-	UI.slider(conBody, -1, 1, 0.05, 0, function(v)
-		Console.execute("fxcontrast " .. tostring(v), "slider")
-	end, function(v)
-		return tostring(Util.round(v, 2))
-	end)
-
-	local _, briBody = UI.card(page, "Brightness", "-0.5 to 0.5.", 4)
-	UI.slider(briBody, -0.5, 0.5, 0.05, 0, function(v)
-		Console.execute("fxbrightness " .. tostring(v), "slider")
-	end, function(v)
-		return tostring(Util.round(v, 2))
-	end)
-
-	local _, blurBody = UI.card(page, "Blur", "0 (sharp) to 24.", 5)
-	UI.slider(blurBody, 0, 24, 1, 0, function(v)
-		Console.execute("fxblur " .. tostring(v), "slider")
-	end, function(v)
-		return tostring(math.floor(v + 0.5))
-	end)
-
-	local _, tintBody = UI.card(page, "Tint", "A hex color wash over your screen.", 6)
-	local grid = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = tintBody })
-	UI.new("UIGridLayout", { CellSize = UDim2.fromOffset(40, 40), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = grid })
-	for index, hex in ipairs({ "#FFD9A0", "#A0D9FF", "#D9A0FF", "#A0FFC0", "#FF9090" }) do
-		local swatch = UI.new("TextButton", { Text = "", BackgroundColor3 = Util.parseHex(hex), LayoutOrder = index, Parent = grid })
-		UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = swatch })
-		swatch.Activated:Connect(function()
-			Console.execute("fxtint " .. hex, "button")
-		end)
-	end
-
-	Pages.quickAction(page, "Remove all filters", nil, "Clear", "fxreset", 7, "danger")
-end
-
-function Pages.buildCharacter(page)
-	local _, info = UI.card(page, "Character", "Your own character only. Self view changes are visible to you alone; they never hide you from other players.", 1)
-
-	local _, stateBody = UI.card(page, "Current state", nil, 2)
-	Pages.characterLabel = UI.label(stateBody, "", 13, "text", "mono", { LayoutOrder = 1 })
-	UI.button(stateBody, "Refresh", function()
-		Pages.refreshCharacter()
-	end, "default", { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 2 })
-	Pages.refreshCharacter()
-
-	Pages.quickAction(page, "Respawn", "Same as the built-in Reset action.", "Respawn", "respawnme", 3, "danger")
-
-	local _, emoteBody = UI.card(page, "Emote", "Play one of your own unlocked emotes.", 4)
-	local emoteInput = UI.input(emoteBody, "Emote name", "wave", nil)
-	emoteInput.LayoutOrder = 1
-	local emoteButtons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = emoteBody })
-	UI.list(emoteButtons, 8, true)
-	UI.button(emoteButtons, "Play", function()
-		local name = Util.trim(emoteInput.Text)
-		if name ~= "" then
-			Console.execute("emote " .. name, "button")
-		end
-	end, "primary", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 1 })
-	UI.button(emoteButtons, "Stop", function()
-		Console.execute("stopemote", "button")
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 2 })
-
-	local _, viewBody = UI.card(page, "Self view transparency", "Only changes how you see yourself; useful for screenshots.", 5)
-	UI.slider(viewBody, 0, 95, 5, 0, function(v)
-		Console.execute("selfview " .. tostring(v), "slider")
-	end, function(v)
-		return tostring(math.floor(v + 0.5)) .. "%"
-	end)
-	UI.button(viewBody, "Reset", function()
-		Console.execute("selfviewreset", "button")
-	end, "default", { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 2 })
-end
-
-function Pages.refreshCharacter()
-	if not Pages.characterLabel then
-		return
-	end
-	local humanoid = Session.humanoid()
-	if not humanoid then
-		Pages.characterLabel.Text = "You have no character right now."
-		return
-	end
-	Pages.characterLabel.Text = table.concat({
-		("State: %s"):format(humanoid:GetState().Name),
-		("Health: %.0f / %.0f"):format(humanoid.Health, humanoid.MaxHealth),
-		("WalkSpeed: %.1f | JumpPower: %.1f"):format(humanoid.WalkSpeed, humanoid.JumpPower),
-		("Team: %s"):format(LocalPlayer.Team and LocalPlayer.Team.Name or "none"),
-	}, "\n")
-end
-
-function Pages.buildTools(page)
-	local _, info = UI.card(page, "Tools", "Equip or unequip tools already in your own backpack. Fxield cannot create, copy, duplicate or grant tools.", 1)
-
-	local _, listBody = UI.card(page, "Your backpack", nil, 2)
-	Pages.toolsLabel = UI.label(listBody, "", 13, "text", "mono", { LayoutOrder = 1 })
-	UI.button(listBody, "Refresh", function()
-		Pages.refreshTools()
-	end, "default", { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 2 })
-	Pages.refreshTools()
-
-	local _, actionBody = UI.card(page, "Equip by name", nil, 3)
-	local toolInput = UI.input(actionBody, "Tool name", "", nil)
-	toolInput.LayoutOrder = 1
-	local toolButtons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = actionBody })
-	UI.list(toolButtons, 8, true)
-	UI.button(toolButtons, "Equip", function()
-		local name = Util.trim(toolInput.Text)
-		if name ~= "" then
-			Console.execute("equip " .. name, "button")
-		end
-	end, "primary", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 1 })
-	UI.button(toolButtons, "Unequip", function()
-		Console.execute("unequip", "button")
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 2 })
-end
-
-function Pages.refreshTools()
-	if not Pages.toolsLabel then
-		return
-	end
-	local pack = LocalPlayer:FindFirstChild("Backpack")
-	local names = {}
-	local character = LocalPlayer.Character
-	local equipped = character and character:FindFirstChildOfClass("Tool")
-	if equipped then
-		table.insert(names, equipped.Name .. " (equipped)")
-	end
-	if pack then
-		for _, tool in ipairs(pack:GetChildren()) do
-			if tool:IsA("Tool") then
-				table.insert(names, tool.Name)
-			end
-		end
-	end
-	Pages.toolsLabel.Text = #names > 0 and table.concat(names, "\n") or "Your backpack is empty."
-end
-
-function Pages.refreshCompatibility()
-	if not Pages.compatLabel then
-		return
-	end
-	local profile = Session.currentProfile()
-	if profile then
-		Pages.compatLabel.Text = ("%s\nPlaceId: %d\nSupport level: %s\n\n%s"):format(profile.name, game.PlaceId, profile.support, profile.note)
-	else
-		Pages.compatLabel.Text = ("No compatibility profile for this place.\nPlaceId: %d\nSupport level: Not supported\n\nOnly the general, game-independent commands are available here."):format(game.PlaceId)
-	end
-end
-
-function Pages.buildCompatibility(page)
-	local _, info = UI.card(page, "Game compatibility", "Fxield's general commands (movement camera, visuals, waypoints, utilities) work the same everywhere, because they only touch your own client. Anything that would need to change the shared game needs a server-side adapter that the game's own owner builds and tests; Fxield does not pretend one exists until it has been written and verified.", 1)
-	Pages.badgeLine(info, "This never promises support for a game before it is actually built.", 1)
-
-	local _, currentBody = UI.card(page, "This place", nil, 2)
-	Pages.compatLabel = UI.label(currentBody, "", 13, "text", "mono", { LayoutOrder = 1 })
-	Pages.refreshCompatibility()
-
-	local _, listBody = UI.card(page, "Known profiles", nil, 3)
-	for index, profile in ipairs(Session.compatibilityProfiles) do
-		local row = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = index, Parent = listBody })
-		Theme.bind(row, "BackgroundColor3", "surface2")
-		UI.corner(row, 0.6)
-		UI.padding(row, 10)
-		UI.list(row, 2)
-		UI.label(row, profile.name .. "  -  " .. profile.support, 14, "text", "medium", { LayoutOrder = 1 })
-		UI.label(row, profile.note, 12, "textDim", "regular", { LayoutOrder = 2 })
-	end
-	UI.label(listBody, "Any other place: Not supported (general commands only).", 12, "textDim", "regular", { LayoutOrder = 99 })
-end
-
-function Pages.refreshHistoryPage()
-	local list = Pages.historyList
-	if not list then
-		return
-	end
-	for _, child in ipairs(list:GetChildren()) do
-		if child:IsA("GuiObject") then
-			child:Destroy()
-		end
-	end
-	if #Console.history == 0 then
-		UI.label(list, "No commands run yet.", 13, "textDim", "regular", { LayoutOrder = 1 })
-		return
-	end
-	for i = #Console.history, math.max(1, #Console.history - 49), -1 do
-		local line = Console.history[i]
-		local row = UI.new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = #Console.history - i, Parent = list })
-		Theme.bind(row, "BackgroundColor3", "surface2")
-		UI.corner(row, 0.6)
-		UI.padding(row, 10, 6)
-		local layout = UI.list(row, 8, true)
-		layout.VerticalAlignment = Enum.VerticalAlignment.Center
-		local label = UI.new("TextLabel", {
-			BackgroundTransparency = 1,
-			Text = line,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextWrapped = false,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Size = UDim2.new(1, -80, 0, 24),
-			Parent = row,
-		})
-		Style.registerText(label, 13, "mono")
-		Theme.bind(label, "TextColor3", "text")
-		UI.button(row, "Run", function()
-			Console.execute(line, "history")
-		end, "primary", { Size = UDim2.fromOffset(70, 30) })
-	end
-end
-
-function Pages.buildHistory(page)
-	local _, info = UI.card(page, "Command history", "Your most recent commands for this session, newest first. Tap Run to run one again.", 1)
-	Pages.badgeLine(info, "History is kept in memory only and is forgotten when Fxield closes.", 1)
-	local buttons = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 2, Parent = page })
-	UI.list(buttons, 8, true)
-	UI.button(buttons, "Refresh", function()
-		Pages.refreshHistoryPage()
-	end, "default", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 1 })
-	UI.button(buttons, "Clear history", function()
-		UI.confirm("Clear your command history?", function()
-			Console.execute("clearhistory", "button")
-			Pages.refreshHistoryPage()
-		end)
-	end, "danger", { Size = UDim2.new(0.5, -4, 0, 36), LayoutOrder = 2 })
-	Pages.historyList = UI.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3, Parent = page })
-	UI.list(Pages.historyList, 6)
-	Pages.refreshHistoryPage()
-end
-
-function App.build()
-	local old = PlayerGui:FindFirstChild(Config.GuiName)
-	if old then
-		old:Destroy()
-	end
-	local gui = UI.new("ScreenGui", {
-		Name = Config.GuiName,
-		ResetOnSpawn = false,
-		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		DisplayOrder = 200,
-		IgnoreGuiInset = false,
-		Parent = PlayerGui,
-	})
-	pcall(function()
-		gui.ScreenInsets = Enum.ScreenInsets.CoreUISafe
-	end)
-	Janitor.add(gui)
-	App.gui = gui
-
-	local function layer(name, zIndex)
-		return UI.new("Frame", {
-			Name = name,
-			BackgroundTransparency = 1,
-			Size = UDim2.fromScale(1, 1),
-			ZIndex = zIndex,
-			Parent = gui,
-		})
-	end
-	App.windowLayer = layer("WindowLayer", 1)
-	App.popupLayer = layer("PopupLayer", 20)
-	App.tooltipLayer = layer("TooltipLayer", 30)
-	App.toastLayer = layer("ToastLayer", 40)
-
-	App.launcher = UI.new("TextButton", {
-		Name = "Launcher",
-		Text = "F",
-		Visible = false,
-		Size = UDim2.fromOffset(50, 50),
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 12, 0.4, 0),
-		ZIndex = 5,
-		Parent = gui,
-	})
-	Style.registerText(App.launcher, 20, "bold")
-	Theme.bind(App.launcher, "BackgroundColor3", "accent")
-	Theme.bind(App.launcher, "TextColor3", "accentText")
-	UI.new("UICorner", { CornerRadius = UDim.new(1, 0), Parent = App.launcher })
-	UI.stroke(App.launcher, "border", 1)
-	App.launcher.Activated:Connect(App.showWindow)
-	UI.tooltip(App.launcher, "Open Fxield")
-
-	local window = UI.new("Frame", {
-		Name = "Window",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Visible = false,
-		ClipsDescendants = true,
-		Size = UDim2.fromOffset(600, 400),
-		Parent = App.windowLayer,
-	})
-	Theme.bind(window, "BackgroundColor3", "bg")
-	App.glass[window] = true
-	UI.corner(window, 1.2)
-	UI.stroke(window, "border", 1)
-	UI.new("UISizeConstraint", { MaxSize = Vector2.new(940, 680), Parent = window })
-	App.window = window
-
-	App.scaler = UI.new("Frame", { Name = "Scaler", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = window })
-	App.scalerObject = UI.new("UIScale", { Parent = App.scaler })
-
-	local header = UI.new("Frame", {
-		Name = "Header",
-		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, Config.HeaderHeight),
-		Parent = App.scaler,
-	})
-	Theme.bind(header, "BackgroundColor3", "surface")
-	App.glass[header] = true
-	App.header = header
-	local divider = UI.new("Frame", {
-		Name = "Divider",
-		BorderSizePixel = 0,
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 0, 1, 0),
-		Size = UDim2.new(1, 0, 0, 1),
-		Parent = header,
-	})
-	Theme.bind(divider, "BackgroundColor3", "border")
-
-	App.brand = UI.new("TextLabel", {
-		Name = "Brand",
-		BackgroundTransparency = 1,
-		Text = Config.Name,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextWrapped = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Position = UDim2.fromOffset(14, 0),
-		Size = UDim2.fromOffset(70, Config.HeaderHeight),
-		Parent = header,
-	})
-	Style.registerText(App.brand, 18, "bold")
-	Theme.bind(App.brand, "TextColor3", "accent")
-
-	App.pageTitle = UI.new("TextLabel", {
-		Name = "PageTitle",
-		BackgroundTransparency = 1,
-		Text = "Home",
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextWrapped = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Position = UDim2.fromOffset(88, 0),
-		Size = UDim2.new(1, -244, 0, Config.HeaderHeight),
-		Parent = header,
-	})
-	Style.registerText(App.pageTitle, 13, "medium")
-	Theme.bind(App.pageTitle, "TextColor3", "textDim")
-
-	App.headerControls = UI.new("Frame", {
-		Name = "Controls",
-		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -8, 0.5, 0),
-		Size = UDim2.fromOffset(138, 36),
-		Parent = header,
-	})
-	UI.list(App.headerControls, 6, true)
-	local minimizeButton = UI.button(App.headerControls, "-", function()
-		App.setMinimized(not App.minimized)
-	end, "default", { Size = UDim2.fromOffset(42, 36), LayoutOrder = 1 })
-	local maximizeButton = UI.button(App.headerControls, "[]", function()
-		App.setMaximized(not App.maximized)
-	end, "default", { Size = UDim2.fromOffset(42, 36), LayoutOrder = 2 })
-	local closeButton = UI.button(App.headerControls, "x", App.hideWindow, "default", { Size = UDim2.fromOffset(42, 36), LayoutOrder = 3 })
-	UI.tooltip(minimizeButton, "Minimize")
-	UI.tooltip(maximizeButton, "Maximize or restore")
-	UI.tooltip(closeButton, "Hide (reopen with the F button)")
-
-	UI.drag(header, function()
-		return App.center
-	end, function(startCenter, delta)
-		if Prefs.locked or App.maximized then
-			return
-		end
-		App.center = startCenter + delta
-		App.layout()
-	end)
-
-	App.body = UI.new("Frame", {
-		Name = "Body",
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(0, Config.HeaderHeight),
-		Size = UDim2.new(1, 0, 1, -Config.HeaderHeight),
-		Parent = App.scaler,
-	})
-	App.bodyLayout = UI.list(App.body, 0, true)
-	App.sidebar = UI.new("Frame", {
-		Name = "Sidebar",
-		BorderSizePixel = 0,
-		Size = UDim2.new(0, App.sidebarWidth, 1, 0),
-		LayoutOrder = 1,
-		Parent = App.body,
-	})
-	Theme.bind(App.sidebar, "BackgroundColor3", "surface")
-	App.glass[App.sidebar] = true
-	UI.padding(App.sidebar, 10)
-	UI.list(App.sidebar, 6)
-	App.content = UI.new("Frame", {
-		Name = "Content",
-		BackgroundTransparency = 1,
-		ClipsDescendants = true,
-		Size = UDim2.new(1, -App.sidebarWidth, 1, 0),
-		LayoutOrder = 2,
-		Parent = App.body,
-	})
-	App.bottomNav = UI.new("Frame", {
-		Name = "BottomNav",
-		BorderSizePixel = 0,
-		Visible = false,
-		Size = UDim2.new(1, 0, 0, App.navHeight),
-		LayoutOrder = 3,
-		Parent = App.body,
-	})
-	Theme.bind(App.bottomNav, "BackgroundColor3", "surface")
-	App.glass[App.bottomNav] = true
-	UI.list(App.bottomNav, 0, true)
-
-	Pages.buildNav()
-	Pages.buildHome(Pages.createPage("Home", App.content))
-	Pages.buildPlayers(Pages.createPage("Player", App.content))
-	Pages.buildMovement(Pages.createPage("Movement", App.content))
-	Pages.buildWaypoints(Pages.createPage("Waypoints", App.content))
-	Pages.buildVisuals(Pages.createPage("Visuals", App.content))
-	Pages.buildCharacter(Pages.createPage("Character", App.content))
-	Pages.buildTools(Pages.createPage("Tools", App.content))
-	Pages.buildCompatibility(Pages.createPage("Compatibility", App.content))
-	Pages.buildCommands(Pages.createPage("Search", App.content))
-	Pages.buildThemes(Pages.createPage("Themes", App.content))
-	Pages.buildSettings(Pages.createPage("Settings", App.content))
-	Pages.buildHistory(Pages.createPage("History", App.content))
-	Pages.buildHelp(Pages.createPage("Help", App.content))
-
-	Notify.container = UI.new("Frame", {
-		Name = "Toasts",
-		BackgroundTransparency = 1,
-		Size = UDim2.new(0.92, 0, 1, -24),
-		Parent = App.toastLayer,
-	})
-	UI.list(Notify.container, 8)
-	UI.new("UISizeConstraint", { MaxSize = Vector2.new(340, math.huge), Parent = Notify.container })
-	Notify.reposition()
-
-	App.onThemeChanged = function()
-		Pages.refreshThemes()
-	end
-end
-
-function App.onInput(input, processed)
-	if App.destroyed then
-		return
-	end
-	local box = Pages.input
-	if box and box:IsFocused() then
-		local history = Console.history
-		if input.KeyCode == Enum.KeyCode.Up and #history > 0 then
-			App.historyIndex = math.min((App.historyIndex or 0) + 1, #history)
-			box.Text = history[#history - App.historyIndex + 1]
-			box.CursorPosition = #box.Text + 1
-		elseif input.KeyCode == Enum.KeyCode.Down then
-			App.historyIndex = math.max((App.historyIndex or 0) - 1, 0)
-			box.Text = App.historyIndex == 0 and "" or history[#history - App.historyIndex + 1]
-			box.CursorPosition = #box.Text + 1
-		elseif input.KeyCode == Enum.KeyCode.Tab then
-			local matches = Console.suggest(box.Text)
-			if matches[1] then
-				box.Text = matches[1].Name .. " "
-				box.CursorPosition = #box.Text + 1
-			end
-		end
-		return
-	end
-	if App.capturingKey and input.UserInputType == Enum.UserInputType.Keyboard then
-		App.capturingKey = false
-		if input.KeyCode ~= Enum.KeyCode.Escape and input.KeyCode ~= Enum.KeyCode.Unknown then
-			if Registry.binds[input.KeyCode.Name] then
-				Notify.show("error", input.KeyCode.Name .. " is used by a bind. Use unbind first.")
 			else
-				App.setPref("toggleKey", input.KeyCode.Name)
-				Notify.show("success", "Toggle key set to " .. input.KeyCode.Name .. ".")
+				report.missing[it.k] = (report.missing[it.k] or 0) + 1
 			end
 		end
-		Pages.refreshKeyButton()
-		return
 	end
-	if processed or input.UserInputType ~= Enum.UserInputType.Keyboard then
-		return
+	for _, w in ipairs(data.wires or {}) do
+		local a, b = map[w.a], map[w.b]
+		local ok = false
+		if a and b then
+			ok = Wires.connect(slot, owner, { a = a, b = b, type = w.t, label = w.l, width = w.w, pa = w.pa, pb = w.pb }, true)
+		end
+		if not ok then report.wiresSkipped += 1 end
 	end
-	local keyName = input.KeyCode.Name
-	if keyName == Prefs.toggleKey then
-		App.toggleWindow()
-		return
+	return report
+end
+
+local function nameOk(name) return Util.cleanString(name, 30) end
+
+function Builds.save(player, name)
+	local slot = Bases.slotOf(player)
+	if not slot then return false, "claim a base first" end
+	name = nameOk(name)
+	if not name then return false, "invalid name (1-30 chars)" end
+	local prof = Store.get(player.UserId)
+	local count = 0
+	for k in pairs(prof.Builds) do if k ~= name then count += 1 end end
+	if count >= Config.MaxBuildSlots then return false, "build slot limit reached (" .. Config.MaxBuildSlots .. ")" end
+	prof.Builds[name] = Builds.serialize(slot)
+	Store.markDirty(player.UserId)
+	Store.save(player.UserId)
+	Logger.info("Builds", player.Name .. " saved build '" .. name .. "'")
+	return true, #prof.Builds[name].items
+end
+
+-- loading clears the base (items go back to inventory), then places what the inventory can afford
+function Builds.load(player, name)
+	local slot = Bases.slotOf(player)
+	if not slot then return false, "claim a base first" end
+	local prof = Store.get(player.UserId)
+	local data = prof.Builds[nameOk(name) or ""]
+	if not data then return false, "no such build" end
+	Placement.clear(slot, true)
+	local report = Builds.restore(slot, player, data, true)
+	Logger.info("Builds", player.Name .. " loaded '" .. name .. "' placed=" .. report.placed)
+	return true, report
+end
+
+function Builds.delete(player, name)
+	local prof = Store.get(player.UserId)
+	name = nameOk(name)
+	if not name or not prof.Builds[name] then return false, "no such build" end
+	prof.Builds[name] = nil
+	Store.markDirty(player.UserId)
+	return true
+end
+
+function Builds.list(player)
+	local prof = Store.get(player.UserId)
+	local out = {}
+	for name, b in pairs(prof.Builds) do table.insert(out, { name = name, items = #b.items, wires = #b.wires, t = b.t }) end
+	table.sort(out, function(a, b) return a.name < b.name end)
+	return out
+end
+
+-- hooks: autosave on release, restore on claim (items already paid for => consume=false)
+function Builds.hook()
+	Bases.onRelease = function(slot, player)
+		local prof = Store.get(player.UserId)
+		if prof then
+			prof.Autosave = Builds.serialize(slot)
+			Store.markDirty(player.UserId)
+		end
+		Placement.clear(slot, false)
 	end
-	local bound = Registry.binds[keyName]
-	if bound then
-		Console.execute(bound, "bind")
+	Bases.onClaim = function(slot, player)
+		local prof = Store.get(player.UserId)
+		if prof and prof.Autosave then
+			local report = Builds.restore(slot, player, prof.Autosave, false)
+			Logger.info("Builds", string.format("%s autosave restored: %d items", player.Name, report.placed))
+		end
 	end
 end
 
-function App.bindEvents()
-	Janitor.connect(App.gui:GetPropertyChangedSignal("AbsoluteSize"), App.layout)
-	Janitor.connect(UserInputService.InputBegan, App.onInput)
-	Janitor.connect(Players.PlayerAdded, Pages.markPlayersDirty)
-	Janitor.connect(Players.PlayerRemoving, Pages.markPlayersDirty)
+return Builds
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Catalog.lua
+-- -------------------------------------------------------------------------
+-- Indexes every purchasable in Workspace.Purchasables (folders that hold ItemName + Price + Model).
+local Catalog = {}
+local entries, byKey, list = {}, {}, {}
+
+local function relPath(inst, root)
+	local parts = {}
+	while inst and inst ~= root do
+		table.insert(parts, 1, inst.Name)
+		inst = inst.Parent
+	end
+	return table.concat(parts, "/")
 end
 
-function App.init()
-	PlayerGui:SetAttribute(Config.RunningAttribute, true)
-	View.captureDefaults()
-	local groups = {
-		"navigation", "appearance", "accessibility", "console", "notifications", "session", "camera",
-		"filters", "utilities", "diagnostics", "demo", "server", "waypoints", "character", "tools", "compatibility",
+function Catalog.build()
+	entries, byKey, list = {}, {}, {}
+	local root = workspace:WaitForChild("Purchasables", 30)
+	if not root then warn("[Fxield] Workspace.Purchasables not found; catalogue is empty") return 0 end
+	for _, inst in ipairs(root:GetDescendants()) do
+		if inst:IsA("Folder") then
+			local name, price, model = inst:FindFirstChild("ItemName"), inst:FindFirstChild("Price"), inst:FindFirstChild("Model")
+			if name and name:IsA("StringValue") and price and price:IsA("IntValue") and model and model:IsA("Model") then
+				local typ, desc = inst:FindFirstChild("Type"), inst:FindFirstChild("Description")
+				local key = relPath(inst, root)
+				local e = {
+					key = key, name = name.Value, price = price.Value,
+					category = inst.Parent and inst.Parent.Name or "Misc",
+					itemType = typ and typ.Value or "",
+					description = desc and desc.Value or "",
+					model = model,
+				}
+				byKey[key] = e
+				table.insert(entries, e)
+			end
+		end
+	end
+	table.sort(entries, function(a, b) return a.name:lower() < b.name:lower() end)
+	for _, e in ipairs(entries) do
+		table.insert(list, { key = e.key, name = e.name, price = e.price, category = e.category, itemType = e.itemType, description = e.description })
+	end
+	return #entries
+end
+
+function Catalog.get(key) return byKey[key] end
+function Catalog.list() return list end  -- client-safe (no instances)
+
+return Catalog
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Images.lua
+-- -------------------------------------------------------------------------
+-- Custom images: allowlist + asset-type validation, applied as Decals on placed items.
+local MarketplaceService = game:GetService("MarketplaceService")
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Util = require(game.ReplicatedStorage.FxieldShared.Util)
+local Store = require(script.Parent.Store)
+local Permissions = require(script.Parent.Permissions)
+local Logger = require(script.Parent.Logger)
+
+local Images = {}
+local validated = {}   -- [assetId] = true/false
+local FACES = { Front = true, Back = true, Top = true, Bottom = true, Left = true, Right = true }
+local MAX_DECALS_PER_ITEM = 6
+
+local function inList(id)
+	for _, v in ipairs(Config.AllowedImages) do if v == id then return true end end
+	for _, v in ipairs(Store.global().AllowedImages) do if v == id then return true end end
+	return false
+end
+
+function Images.isAllowed(player, id)
+	return Permissions.isAdmin(player) or inList(id)
+end
+
+-- asset must exist and be an Image (1) or Decal (13)
+function Images.validate(id)
+	if not Util.isInt(id) or id <= 0 or id > 1e14 then return false, "invalid asset id" end
+	if validated[id] ~= nil then return validated[id], validated[id] and nil or "not an image asset" end
+	local ok, res = pcall(function() return MarketplaceService:GetProductInfo(id, Enum.InfoType.Asset) end)
+	if not ok then return false, "asset lookup failed" end
+	local good = res.AssetTypeId == 1 or res.AssetTypeId == 13
+	validated[id] = good
+	return good, good and nil or "not an image asset"
+end
+
+function Images.apply(player, slot, itemId, partName, face, assetId, skipAllowCheck)
+	local model = slot.items[itemId]
+	if not model then return false, "no such item" end
+	if type(face) ~= "string" or not FACES[face] then return false, "invalid face" end
+	if not skipAllowCheck and not Images.isAllowed(player, assetId) then return false, "image not on the allowed list" end
+	local okv, err = Images.validate(assetId)
+	if not okv then return false, err end
+	local part
+	if partName then
+		if type(partName) ~= "string" then return false, "invalid part" end
+		part = model:FindFirstChild(partName, true)
+	else
+		part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+	end
+	if not part or not part:IsA("BasePart") then return false, "no such part" end
+	local existing = part:FindFirstChild("FXImage_" .. face)
+	if not existing then
+		local count = 0
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("Decal") and d.Name:sub(1, 8) == "FXImage_" then count += 1 end
+		end
+		if count >= MAX_DECALS_PER_ITEM then return false, "image limit per item reached" end
+		existing = Instance.new("Decal")
+		existing.Name = "FXImage_" .. face
+		existing.Face = Enum.NormalId[face]
+		existing.Parent = part
+	end
+	existing.Texture = "rbxassetid://" .. assetId
+	existing:SetAttribute("AssetId", assetId)
+	Logger.info("Images", string.format("%s applied %d to item %d (%s)", player.Name, assetId, itemId, face))
+	return true
+end
+
+function Images.clear(slot, itemId, face)
+	local model = slot.items[itemId]
+	if not model then return false, "no such item" end
+	local n = 0
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("Decal") and d.Name:sub(1, 8) == "FXImage_" and (face == nil or d.Name == "FXImage_" .. face) then
+			d:Destroy(); n += 1
+		end
+	end
+	return true, n
+end
+
+-- list of {p=partName, f=face, a=assetId} for serialization
+function Images.collect(model)
+	local out = {}
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("Decal") and d.Name:sub(1, 8) == "FXImage_" then
+			table.insert(out, { p = d.Parent.Name, f = d.Name:sub(9), a = d:GetAttribute("AssetId") })
+		end
+	end
+	return out
+end
+
+-- named presets (profile-saved)
+function Images.saveConfig(player, name, assetId)
+	local prof = Store.get(player.UserId)
+	if not prof then return false, "no profile" end
+	name = Util.cleanString(name, 24)
+	if not name then return false, "invalid name" end
+	if not Images.isAllowed(player, assetId) then return false, "image not on the allowed list" end
+	local okv, err = Images.validate(assetId)
+	if not okv then return false, err end
+	local n = 0
+	for k in pairs(prof.Images) do if k ~= name then n += 1 end end
+	if n >= Config.MaxImageConfigs then return false, "image preset limit reached" end
+	prof.Images[name] = assetId
+	Store.markDirty(player.UserId)
+	return true
+end
+
+function Images.configs(player)
+	local prof = Store.get(player.UserId)
+	return prof and prof.Images or {}
+end
+
+function Images.adminAllow(player, assetId)
+	if not Permissions.isAdmin(player) then return false, "admin only" end
+	local okv, err = Images.validate(assetId)
+	if not okv then return false, err end
+	local list = Store.global().AllowedImages
+	if not inList(assetId) then
+		if #list >= 200 then return false, "allowlist full" end
+		table.insert(list, assetId)
+		Store.saveGlobal()
+	end
+	Logger.info("Images", player.Name .. " allowlisted " .. assetId)
+	return true
+end
+
+return Images
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Inventory.lua
+-- -------------------------------------------------------------------------
+-- Owned-but-unplaced items, stored on the base owner's profile.
+local Store = require(script.Parent.Store)
+local Inventory = {}
+
+function Inventory.count(userId, key)
+	local p = Store.get(userId)
+	return p and (p.Inventory[key] or 0) or 0
+end
+
+function Inventory.add(userId, key, n)
+	local p = Store.get(userId)
+	if not p then return false end
+	p.Inventory[key] = (p.Inventory[key] or 0) + n
+	Store.markDirty(userId)
+	return true
+end
+
+function Inventory.take(userId, key, n)
+	local p = Store.get(userId)
+	if not p or (p.Inventory[key] or 0) < n then return false end
+	local left = p.Inventory[key] - n
+	p.Inventory[key] = left > 0 and left or nil
+	Store.markDirty(userId)
+	return true
+end
+
+function Inventory.all(userId)
+	local p = Store.get(userId)
+	local out = {}
+	if p then for k, v in pairs(p.Inventory) do out[k] = v end end
+	return out
+end
+
+return Inventory
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Logger.lua
+-- -------------------------------------------------------------------------
+local Logger = {}
+local buffer, MAX = {}, 300
+
+local function push(level, cat, msg, data)
+	local e = { t = os.time(), level = level, cat = cat, msg = msg, data = data }
+	table.insert(buffer, e)
+	if #buffer > MAX then table.remove(buffer, 1) end
+	local line = string.format("[Fxield][%s][%s] %s", level, cat, tostring(msg))
+	if level == "ERROR" or level == "WARN" then warn(line) else print(line) end
+end
+
+function Logger.info(cat, msg, data) push("INFO", cat, msg, data) end
+function Logger.warn(cat, msg, data) push("WARN", cat, msg, data) end
+function Logger.error(cat, msg, data) push("ERROR", cat, msg, data) end
+
+function Logger.recent(n)
+	local out, start = {}, math.max(1, #buffer - (n or 50) + 1)
+	for i = start, #buffer do
+		local e = buffer[i]
+		table.insert(out, { t = e.t, level = e.level, cat = e.cat, msg = e.msg })
+	end
+	return out
+end
+
+return Logger
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Net.lua
+-- -------------------------------------------------------------------------
+-- Single validated entry point: RemoteFunction "Call"(action, payload) + RemoteEvent "Push"(event, data).
+-- Every action: rate limited, pcall-wrapped, admin-gated where needed, inputs validated on the server.
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local Config = require(RS.FxieldShared.Config)
+local Util = require(RS.FxieldShared.Util)
+local Logger = require(script.Parent.Logger)
+local RateLimiter = require(script.Parent.RateLimiter)
+local Permissions = require(script.Parent.Permissions)
+local Store = require(script.Parent.Store)
+local Wallet = require(script.Parent.Wallet)
+local Catalog = require(script.Parent.Catalog)
+local Inventory = require(script.Parent.Inventory)
+local Purchasing = require(script.Parent.Purchasing)
+local Bases = require(script.Parent.Bases)
+local Placement = require(script.Parent.Placement)
+local Builds = require(script.Parent.Builds)
+local Wires = require(script.Parent.Wires)
+local Images = require(script.Parent.Images)
+
+local Net = {}
+local actions = {}
+local Call, Push
+
+local function ok(t) t = t or {}; t.ok = true; return t end
+local function fail(msg) return { ok = false, err = msg } end
+
+local function def(name, adminOnly, fn) actions[name] = { admin = adminOnly, fn = fn } end
+
+local function targetSlot(player, p)
+	local slot
+	if p.slot ~= nil then
+		if not Util.isInt(p.slot) then return nil, "invalid slot" end
+		slot = Bases.get(p.slot)
+	else
+		slot = Bases.slotOf(player)
+	end
+	if not slot or not Bases.canBuild(player, slot) then return nil, "no build permission for that base" end
+	return slot
+end
+
+-- owners may touch anything in their base; trusted builders only what they placed
+local function mayTouch(player, slot, itemId)
+	local m = slot.items[itemId]
+	if not m then return false, "no such item" end
+	if Bases.isOwner(player, slot) or m:GetAttribute("FXPlacedBy") == player.UserId then return true end
+	return false, "you can only change items you placed"
+end
+
+-- Session --------------------------------------------------------------------
+def("Init", false, function(player)
+	local wt = {}
+	for name, c in pairs(Config.WireTypes) do wt[name] = { Color = c.Color, MaxLength = c.MaxLength } end
+	local slot = Bases.slotOf(player)
+	return ok({
+		brand = Config.Brand, author = Config.Author, version = Config.Version,
+		isAdmin = Permissions.isAdmin(player), balance = Wallet.balance(player.UserId), currency = Config.CurrencyName,
+		inventory = Inventory.all(player.UserId), slotId = slot and slot.id or nil,
+		persistent = Store.isPersistent(player.UserId), wireTypes = wt,
+		limits = { maxQueue = Config.MaxQueueEntries, maxQty = Config.MaxQuantityPerEntry, maxLabel = Config.MaxLabelLength,
+			minWidth = Config.MinWireWidth, maxWidth = Config.MaxWireWidth, maxPlaceBatch = Config.MaxPlaceBatch },
+	})
+end)
+
+def("Catalog_List", false, function() return ok({ items = Catalog.list() }) end)
+def("Inventory_Get", false, function(player) return ok({ inventory = Inventory.all(player.UserId), balance = Wallet.balance(player.UserId) }) end)
+
+-- Purchasing -----------------------------------------------------------------
+def("Purchase_Batch", false, function(player, p)
+	local good, res = Purchasing.batch(player, p.entries, function(done, total)
+		Push:FireClient(player, "PurchaseProgress", { done = done, total = total })
+	end)
+	if not good then return fail(res) end
+	res.balance = Wallet.balance(player.UserId)
+	res.inventory = Inventory.all(player.UserId)
+	return ok(res)
+end)
+
+-- Bases ----------------------------------------------------------------------
+def("Base_List", false, function(player)
+	local mine = Bases.slotOf(player)
+	local prof = Store.get(player.UserId)
+	return ok({ slots = Bases.summary(), mine = mine and mine.id or nil, trusted = prof.Trusted })
+end)
+def("Base_Claim", false, function(player, p)
+	if not Util.isInt(p.slot) then return fail("invalid slot") end
+	local good, res = Bases.claim(player, p.slot)
+	if not good then return fail(res) end
+	return ok({ slotId = res.id, inventory = Inventory.all(player.UserId) })
+end)
+def("Base_Release", false, function(player)
+	local good, err = Bases.release(player)
+	if not good then return fail(err) end
+	return ok({ inventory = Inventory.all(player.UserId) })
+end)
+def("Base_Trust", false, function(player, p)
+	if not Bases.slotOf(player) then return fail("claim a base first") end
+	local good, err = Bases.setTrust(player, p.userId, p.enabled == true)
+	if not good then return fail(err) end
+	return ok()
+end)
+def("Base_Items", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	return ok({ items = Placement.list(slot), wires = Wires.list(slot) })
+end)
+
+-- Placement ------------------------------------------------------------------
+def("Place_Item", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	local cf = Util.unpackCF(p.cf)
+	if not cf then return fail("invalid transform") end
+	local good, res = Placement.place(slot, player, p.key, cf, true)
+	if not good then return fail(res) end
+	return ok({ id = res, inventory = Inventory.all(slot.ownerId) })
+end)
+def("Place_Many", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	if type(p.items) ~= "table" or #p.items < 1 or #p.items > Config.MaxPlaceBatch then return fail("1-" .. Config.MaxPlaceBatch .. " items per batch") end
+	local results, placed = Placement.placeMany(slot, player, p.items)
+	return ok({ results = results, placed = placed, inventory = Inventory.all(slot.ownerId) })
+end)
+def("Place_Move", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	if not Util.isInt(p.id) then return fail("invalid item") end
+	local may, why = mayTouch(player, slot, p.id)
+	if not may then return fail(why) end
+	local cf = Util.unpackCF(p.cf)
+	if not cf then return fail("invalid transform") end
+	local good, e2 = Placement.move(slot, p.id, cf)
+	if not good then return fail(e2) end
+	return ok()
+end)
+def("Place_Remove", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	if type(p.ids) ~= "table" or #p.ids < 1 or #p.ids > Config.MaxPlaceBatch then return fail("invalid ids") end
+	local removed = 0
+	for _, id in ipairs(p.ids) do
+		if Util.isInt(id) and mayTouch(player, slot, id) and Placement.remove(slot, id) then removed += 1 end
+	end
+	return ok({ removed = removed, inventory = Inventory.all(slot.ownerId) })
+end)
+def("Place_Clear", false, function(player)
+	local slot = Bases.slotOf(player)
+	if not slot then return fail("claim a base first") end
+	local n = Placement.clear(slot, true)
+	return ok({ removed = n, inventory = Inventory.all(player.UserId) })
+end)
+
+-- Builds ---------------------------------------------------------------------
+def("Build_Save", false, function(player, p)
+	local good, res = Builds.save(player, p.name)
+	if not good then return fail(res) end
+	return ok({ items = res, builds = Builds.list(player) })
+end)
+def("Build_Load", false, function(player, p)
+	local good, res = Builds.load(player, p.name)
+	if not good then return fail(res) end
+	return ok({ report = res, inventory = Inventory.all(player.UserId) })
+end)
+def("Build_Delete", false, function(player, p)
+	local good, res = Builds.delete(player, p.name)
+	if not good then return fail(res) end
+	return ok({ builds = Builds.list(player) })
+end)
+def("Build_List", false, function(player) return ok({ builds = Builds.list(player) }) end)
+
+-- Wires ----------------------------------------------------------------------
+def("Wire_Connect", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	if not Util.isInt(p.a) or not Util.isInt(p.b) or type(p.type) ~= "string" then return fail("invalid wire") end
+	if p.label ~= nil and type(p.label) ~= "string" then return fail("invalid label") end
+	local good, res = Wires.connect(slot, player, { a = p.a, b = p.b, type = p.type, label = p.label, width = p.width, pa = p.pa, pb = p.pb }, false)
+	if not good then return fail(res) end
+	return ok({ wire = res })
+end)
+def("Wire_Remove", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	if not Util.isInt(p.id) then return fail("invalid wire") end
+	local good, e2 = Wires.remove(slot, p.id)
+	if not good then return fail(e2) end
+	return ok()
+end)
+
+-- Images ---------------------------------------------------------------------
+def("Image_Validate", false, function(player, p)
+	if not Util.isInt(p.assetId) then return fail("invalid asset id") end
+	local allowed = Images.isAllowed(player, p.assetId)
+	local good, err = Images.validate(p.assetId)
+	return ok({ valid = good, allowed = allowed, reason = err })
+end)
+def("Image_Apply", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	if not Util.isInt(p.id) or not Util.isInt(p.assetId) then return fail("invalid request") end
+	local may, why = mayTouch(player, slot, p.id)
+	if not may then return fail(why) end
+	local good, e2 = Images.apply(player, slot, p.id, p.part, p.face, p.assetId)
+	if not good then return fail(e2) end
+	return ok()
+end)
+def("Image_Clear", false, function(player, p)
+	local slot, err = targetSlot(player, p)
+	if not slot then return fail(err) end
+	if not Util.isInt(p.id) then return fail("invalid item") end
+	local may, why = mayTouch(player, slot, p.id)
+	if not may then return fail(why) end
+	local good, n = Images.clear(slot, p.id, type(p.face) == "string" and p.face or nil)
+	if not good then return fail(n) end
+	return ok({ cleared = n })
+end)
+def("Image_SaveConfig", false, function(player, p)
+	if not Util.isInt(p.assetId) then return fail("invalid asset id") end
+	local good, err = Images.saveConfig(player, p.name, p.assetId)
+	if not good then return fail(err) end
+	return ok({ configs = Images.configs(player) })
+end)
+def("Image_Configs", false, function(player) return ok({ configs = Images.configs(player) }) end)
+
+-- Money / Admin --------------------------------------------------------------
+def("Wallet_Get", false, function(player) return ok({ balance = Wallet.balance(player.UserId) }) end)
+def("Wallet_Log", false, function(player) return ok({ log = Wallet.log(player.UserId, 40) }) end)
+
+def("Admin_Players", true, function()
+	local out = {}
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if Store.get(pl.UserId) then table.insert(out, { userId = pl.UserId, name = pl.Name, balance = Wallet.balance(pl.UserId) }) end
+	end
+	return ok({ players = out })
+end)
+def("Admin_SetBalance", true, function(player, p)
+	local target = Util.isInt(p.userId) and Players:GetPlayerByUserId(p.userId)
+	if not target then return fail("target player is not in this server") end
+	local reason = Util.cleanString(p.reason or "admin set", 80) or "admin set"
+	local good, res = Wallet.adminSet(player.UserId, target.UserId, p.amount, reason)
+	if not good then return fail(res) end
+	return ok({ balance = res })
+end)
+def("Admin_AddBalance", true, function(player, p)
+	local target = Util.isInt(p.userId) and Players:GetPlayerByUserId(p.userId)
+	if not target then return fail("target player is not in this server") end
+	local reason = Util.cleanString(p.reason or "admin add", 80) or "admin add"
+	local good, res = Wallet.adminAdd(player.UserId, target.UserId, p.amount, reason)
+	if not good then return fail(res) end
+	return ok({ balance = res })
+end)
+def("Admin_TargetLog", true, function(player, p)
+	if not Util.isInt(p.userId) or not Store.get(p.userId) then return fail("target not in this server") end
+	return ok({ log = Wallet.log(p.userId, 60) })
+end)
+def("Admin_Logs", true, function() return ok({ logs = Logger.recent(80) }) end)
+def("Admin_AllowImage", true, function(player, p)
+	if not Util.isInt(p.assetId) then return fail("invalid asset id") end
+	local good, err = Images.adminAllow(player, p.assetId)
+	if not good then return fail(err) end
+	return ok()
+end)
+
+function Net.start()
+	local folder = Instance.new("Folder")
+	folder.Name = "FxieldRemotes"
+	Call = Instance.new("RemoteFunction"); Call.Name = "Call"; Call.Parent = folder
+	Push = Instance.new("RemoteEvent"); Push.Name = "Push"; Push.Parent = folder
+	folder.Parent = RS
+
+	Call.OnServerInvoke = function(player, action, payload)
+		if type(action) ~= "string" then return fail("bad request") end
+		local a = actions[action]
+		if not a then return fail("unknown action") end
+		if type(payload) ~= "table" then payload = {} end
+		local rl = Config.RateLimits[action] or Config.RateDefault
+		if not RateLimiter.allow(player, action, rl[1], rl[2]) then return fail("slow down (rate limited)") end
+		if a.admin and not Permissions.isAdmin(player) then
+			Logger.warn("Net", string.format("%s (%d) attempted admin action %s", player.Name, player.UserId, action))
+			return fail("administrators only")
+		end
+		if not Store.get(player.UserId) then return fail("your data is still loading") end
+		local good, res = pcall(a.fn, player, payload)
+		if not good then
+			Logger.error("Net", action .. " failed for " .. player.Name .. ": " .. tostring(res))
+			return fail("internal error")
+		end
+		return res
+	end
+
+	Wallet.Changed.Event:Connect(function(userId, balance)
+		local pl = Players:GetPlayerByUserId(userId)
+		if pl then Push:FireClient(pl, "Balance", { balance = balance }) end
+	end)
+end
+
+return Net
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Permissions.lua
+-- -------------------------------------------------------------------------
+local RunService = game:GetService("RunService")
+local Config = require(game.ReplicatedStorage:WaitForChild("FxieldShared"):WaitForChild("Config"))
+
+local Permissions = {}
+local adminSet = {}
+for _, id in ipairs(Config.AdminUserIds) do if id ~= 0 then adminSet[id] = true end end
+
+function Permissions.isAdmin(player)
+	if adminSet[player.UserId] then return true end
+	if Config.CreatorIsAdmin and game.CreatorType == Enum.CreatorType.User and game.CreatorId == player.UserId then
+		return true
+	end
+	if Config.StudioAllAdmins and RunService:IsStudio() then return true end
+	return false
+end
+
+return Permissions
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Placement.lua
+-- -------------------------------------------------------------------------
+-- Server-authoritative placement. Items are spent from the BASE OWNER's inventory (builders use the owner's stock).
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Util = require(game.ReplicatedStorage.FxieldShared.Util)
+local Catalog = require(script.Parent.Catalog)
+local Bases = require(script.Parent.Bases)
+local Inventory = require(script.Parent.Inventory)
+local Wires = require(script.Parent.Wires)
+local Logger = require(script.Parent.Logger)
+
+local Placement = {}
+
+local function validateCF(slot, cf)
+	if typeof(cf) ~= "CFrame" then return false, "invalid transform" end
+	if not Bases.inside(slot, cf.Position) then return false, "outside your base" end
+	return true
+end
+
+-- consume=false is used when restoring items that were already paid for (autosave)
+function Placement.place(slot, placer, key, cf, consume)
+	if type(key) ~= "string" then return false, "invalid item" end
+	local entry = Catalog.get(key)
+	if not entry then return false, "unknown item" end
+	local ok, err = validateCF(slot, cf)
+	if not ok then return false, err end
+	if slot.itemCount >= Config.MaxPlacedPerBase then return false, "base item limit reached" end
+	if consume ~= false and not Inventory.take(slot.ownerId, key, 1) then return false, "none left in inventory: " .. entry.name end
+
+	local model = entry.model:Clone()
+	model.Name = entry.name
+	local id = slot.nextItem
+	slot.nextItem += 1
+	model:SetAttribute("FXItemId", id)
+	model:SetAttribute("FXKey", key)
+	model:SetAttribute("FXPlacedBy", placer and placer.UserId or slot.ownerId)
+	if Config.AnchorPlaced then
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("BasePart") then d.Anchored = true end
+		end
+	end
+	model:PivotTo(cf)
+	model.Parent = slot.placed
+	slot.items[id] = model
+	slot.itemCount += 1
+	model.Destroying:Once(function()
+		if slot.items[id] == model then
+			slot.items[id] = nil
+			slot.itemCount -= 1
+		end
+	end)
+	return true, id
+end
+
+function Placement.placeMany(slot, placer, list)
+	local results, placed = {}, 0
+	for i, e in ipairs(list) do
+		local cf = Util.unpackCF(e.cf)
+		local ok, res = false, "invalid transform"
+		if cf then ok, res = Placement.place(slot, placer, e.key, cf, true) end
+		results[i] = { ok = ok, id = ok and res or nil, err = (not ok) and res or nil }
+		if ok then placed += 1 end
+	end
+	return results, placed
+end
+
+function Placement.move(slot, itemId, cf)
+	local model = slot.items[itemId]
+	if not model then return false, "no such item" end
+	local ok, err = validateCF(slot, cf)
+	if not ok then return false, err end
+	model:PivotTo(cf)
+	Wires.refreshForItem(slot, itemId)
+	return true
+end
+
+-- returns the item to the OWNER's inventory
+function Placement.remove(slot, itemId)
+	local model = slot.items[itemId]
+	if not model then return false, "no such item" end
+	Wires.removeForItem(slot, itemId)
+	local key = model:GetAttribute("FXKey")
+	slot.items[itemId] = nil
+	slot.itemCount -= 1
+	model:Destroy()
+	Inventory.add(slot.ownerId, key, 1)
+	return true
+end
+
+function Placement.clear(slot, refund)
+	local ids = {}
+	for id in pairs(slot.items) do table.insert(ids, id) end
+	for _, id in ipairs(ids) do
+		local model = slot.items[id]
+		if model then
+			Wires.removeForItem(slot, id)
+			local key = model:GetAttribute("FXKey")
+			slot.items[id] = nil
+			slot.itemCount -= 1
+			model:Destroy()
+			if refund then Inventory.add(slot.ownerId, key, 1) end
+		end
+	end
+	slot.nextItem = 1
+	slot.nextWire = 1
+	return #ids
+end
+
+function Placement.list(slot)
+	local out = {}
+	for id, m in pairs(slot.items) do
+		table.insert(out, { id = id, key = m:GetAttribute("FXKey"), name = m.Name, cf = Util.packCF(m:GetPivot()), by = m:GetAttribute("FXPlacedBy") })
+	end
+	table.sort(out, function(a, b) return a.id < b.id end)
+	return out
+end
+
+return Placement
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Purchasing.lua
+-- -------------------------------------------------------------------------
+-- Bulk purchasing: validated batches, charged per entry from the FX ledger, granted to inventory.
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Util = require(game.ReplicatedStorage.FxieldShared.Util)
+local Catalog = require(script.Parent.Catalog)
+local Wallet = require(script.Parent.Wallet)
+local Inventory = require(script.Parent.Inventory)
+local Logger = require(script.Parent.Logger)
+
+local Purchasing = {}
+local busy = {}
+
+-- entries: { {key=string, qty=int}, ... }; progress(done, total) is optional
+function Purchasing.batch(player, entries, progress)
+	if busy[player] then return false, "a purchase is already in progress" end
+	if type(entries) ~= "table" or #entries < 1 or #entries > Config.MaxQueueEntries then
+		return false, "queue must have 1-" .. Config.MaxQueueEntries .. " entries"
+	end
+	local merged, order, units = {}, {}, 0
+	for _, e in ipairs(entries) do
+		if type(e) ~= "table" or type(e.key) ~= "string" or not Util.isInt(e.qty) or e.qty < 1 or e.qty > Config.MaxQuantityPerEntry then
+			return false, "invalid queue entry"
+		end
+		if not Catalog.get(e.key) then return false, "unknown item in queue" end
+		if not merged[e.key] then merged[e.key] = 0; table.insert(order, e.key) end
+		merged[e.key] += e.qty
+		units += e.qty
+	end
+	if units > Config.MaxUnitsPerBatch then return false, "too many units (max " .. Config.MaxUnitsPerBatch .. ")" end
+
+	busy[player] = true
+	local results, spent, bought = {}, 0, 0
+	local ok, err = pcall(function()
+		for i, key in ipairs(order) do
+			local entry, qty = Catalog.get(key), merged[key]
+			local cost = entry.price * qty
+			local paid, res = Wallet.apply(player.UserId, -cost, "PURCHASE", entry.name .. " x" .. qty, player.UserId)
+			if paid then
+				Inventory.add(player.UserId, key, qty)
+				spent += cost; bought += qty
+				results[i] = { key = key, name = entry.name, qty = qty, cost = cost, ok = true }
+			else
+				results[i] = { key = key, name = entry.name, qty = qty, cost = cost, ok = false, err = res }
+			end
+			if progress and (i % Config.PurchaseChunk == 0 or i == #order) then
+				progress(i, #order)
+				task.wait()
+			end
+		end
+	end)
+	busy[player] = nil
+	if not ok then
+		Logger.error("Purchasing", "batch crashed for " .. player.Name .. ": " .. tostring(err))
+		return false, "internal error (partial results may have applied; check your log)"
+	end
+	Logger.info("Purchasing", string.format("%s batch: %d units, %d spent", player.Name, bought, spent))
+	return true, { results = results, spent = spent, units = bought }
+end
+
+function Purchasing.release(player) busy[player] = nil end
+
+return Purchasing
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/RateLimiter.lua
+-- -------------------------------------------------------------------------
+local RateLimiter = {}
+local buckets = {}
+
+-- token bucket: refills `rate` tokens/second up to `burst`
+function RateLimiter.allow(player, key, rate, burst)
+	local b = buckets[player]
+	if not b then b = {}; buckets[player] = b end
+	local now = os.clock()
+	local k = b[key]
+	if not k then k = { tokens = burst, t = now }; b[key] = k end
+	k.tokens = math.min(burst, k.tokens + (now - k.t) * rate)
+	k.t = now
+	if k.tokens >= 1 then
+		k.tokens -= 1
+		return true
+	end
+	return false
+end
+
+function RateLimiter.clear(player) buckets[player] = nil end
+
+return RateLimiter
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Store.lua
+-- -------------------------------------------------------------------------
+-- DataStore persistence with retries, autosave, and a "volatile" fallback that never overwrites saved data.
+local DataStoreService = game:GetService("DataStoreService")
+local Players = game:GetService("Players")
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Logger = require(script.Parent.Logger)
+
+local Store = {}
+local profiles = {}        -- [userId] = profile
+local globalData = { AllowedImages = {} }
+local globalVolatile = false
+
+local profileDS, globalDS
+pcall(function()
+	profileDS = DataStoreService:GetDataStore(Config.DataStorePrefix .. "_Profiles")
+	globalDS = DataStoreService:GetDataStore(Config.DataStorePrefix .. "_Global")
+end)
+
+local function retry(fn)
+	local lastErr
+	for i = 1, 3 do
+		local ok, res = pcall(fn)
+		if ok then return true, res end
+		lastErr = res
+		task.wait(i)
+	end
+	return false, lastErr
+end
+
+local function defaultProfile()
+	return {
+		V = 1,
+		Balance = Config.StartingBalance,
+		Log = {},
+		TxCounter = 0,
+		Inventory = {},   -- [catalogKey] = count of owned-but-unplaced items
+		Trusted = {},     -- [tostring(userId)] = "build"
+		Builds = {},      -- [name] = build table
+		Autosave = nil,   -- build table saved when the owner leaves
+		Images = {},      -- [configName] = assetId
 	}
-	for _, name in ipairs(groups) do
-		Registry.define[name]()
-	end
-	App.build()
-	App.bindEvents()
-	Theme.apply()
-	Pages.show("Home")
-	local waited = 0
-	while App.gui.AbsoluteSize.X <= 0 and waited < 2 do
-		waited += task.wait()
-	end
-	Console.print(("Fxield %s is ready. Type help to begin."):format(Config.Version), "output")
-	Console.print(("%d commands loaded: %d work on this device, %d are marked as needing a server."):format(#Registry.list, Registry.available(), #Registry.list - Registry.available()), "output")
-	App.showWindow()
 end
 
-local started, startError = xpcall(App.init, debug.traceback)
-if not started then
-	warn("[Fxield] Failed to start:\n" .. tostring(startError))
-	App.destroy()
+local function merge(base, saved)
+	for k, v in pairs(saved) do base[k] = v end
+	return base
 end
 
+function Store.load(userId)
+	if profiles[userId] then return profiles[userId] end
+	local profile = defaultProfile()
+	profile.Volatile = false
+	if not profileDS then
+		profile.Volatile = true
+		Logger.warn("Store", "DataStore unavailable; profile for " .. userId .. " is NOT persistent")
+	else
+		local ok, res = retry(function() return profileDS:GetAsync("u_" .. userId) end)
+		if ok then
+			if res then merge(profile, res) end
+		else
+			profile.Volatile = true   -- do not save: we could not read, so saving could erase real data
+			Logger.error("Store", "Load failed for " .. userId .. ": " .. tostring(res))
+		end
+	end
+	profile.Dirty = false
+	profiles[userId] = profile
+	return profile
+end
+
+function Store.get(userId) return profiles[userId] end
+
+function Store.markDirty(userId)
+	local p = profiles[userId]
+	if p then p.Dirty = true end
+end
+
+local function serialize(profile)
+	local copy = {}
+	for k, v in pairs(profile) do
+		if k ~= "Volatile" and k ~= "Dirty" then copy[k] = v end
+	end
+	return copy
+end
+
+function Store.save(userId)
+	local p = profiles[userId]
+	if not p or p.Volatile or not profileDS then return false end
+	local snapshot = serialize(p)
+	local ok, err = retry(function()
+		return profileDS:UpdateAsync("u_" .. userId, function() return snapshot end)
+	end)
+	if ok then p.Dirty = false else Logger.error("Store", "Save failed for " .. userId .. ": " .. tostring(err)) end
+	return ok
+end
+
+function Store.release(userId)
+	Store.save(userId)
+	profiles[userId] = nil
+end
+
+-- Global data (admin-approved image allowlist) ------------------------------
+function Store.loadGlobal()
+	if not globalDS then globalVolatile = true; return end
+	local ok, res = retry(function() return globalDS:GetAsync("global") end)
+	if ok and res then globalData = merge(globalData, res) elseif not ok then globalVolatile = true end
+end
+
+function Store.global() return globalData end
+
+function Store.saveGlobal()
+	if globalVolatile or not globalDS then return false end
+	local snapshot = globalData
+	local ok = retry(function() return globalDS:UpdateAsync("global", function() return snapshot end) end)
+	return ok
+end
+
+function Store.start()
+	Store.loadGlobal()
+	task.spawn(function()
+		while true do
+			task.wait(Config.AutosaveSeconds)
+			for userId, p in pairs(profiles) do
+				if p.Dirty then Store.save(userId) end
+			end
+		end
+	end)
+	game:BindToClose(function()
+		for userId in pairs(profiles) do Store.save(userId) end
+		Store.saveGlobal()
+	end)
+end
+
+function Store.isPersistent(userId)
+	local p = profiles[userId]
+	return p ~= nil and not p.Volatile
+end
+
+return Store
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Wallet.lua
+-- -------------------------------------------------------------------------
+-- Test-currency ledger. Every mutation is validated here, on the server, and written to the transaction log.
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Util = require(game.ReplicatedStorage.FxieldShared.Util)
+local Store = require(script.Parent.Store)
+local Logger = require(script.Parent.Logger)
+
+local Wallet = {}
+Wallet.Changed = Instance.new("BindableEvent")
+
+local function profile(userId) return Store.get(userId) end
+
+function Wallet.balance(userId)
+	local p = profile(userId)
+	return p and p.Balance or 0
+end
+
+local function record(p, kind, delta, reason, actor)
+	p.TxCounter += 1
+	table.insert(p.Log, {
+		id = p.TxCounter, t = os.time(), kind = kind, delta = delta,
+		bal = p.Balance, reason = reason, actor = actor,
+	})
+	while #p.Log > Config.MaxLogEntries do table.remove(p.Log, 1) end
+end
+
+-- delta may be negative. Returns ok, errOrNewBalance
+function Wallet.apply(userId, delta, kind, reason, actor)
+	local p = profile(userId)
+	if not p then return false, "no profile" end
+	if not Util.isInt(delta) then return false, "invalid amount" end
+	local newBal = p.Balance + delta
+	if newBal < 0 then return false, "insufficient funds" end
+	if newBal > Config.MaxBalance then return false, "exceeds max balance" end
+	p.Balance = newBal
+	record(p, kind, delta, reason or "", actor or 0)
+	Store.markDirty(userId)
+	Logger.info("Wallet", string.format("%s user=%d delta=%d bal=%d (%s)", kind, userId, delta, newBal, reason or ""))
+	Wallet.Changed:Fire(userId, newBal)
+	return true, newBal
+end
+
+-- Admin-only entry points; caller (Net) has already checked Permissions.isAdmin
+function Wallet.adminSet(actorId, targetId, amount, reason)
+	local p = profile(targetId)
+	if not p then return false, "target not in server" end
+	if not Util.isInt(amount) or amount < 0 or amount > Config.MaxBalance then return false, "invalid amount" end
+	local delta = amount - p.Balance
+	p.Balance = amount
+	record(p, "ADMIN_SET", delta, reason or "", actorId)
+	Store.markDirty(targetId)
+	Logger.info("Wallet", string.format("ADMIN_SET actor=%d target=%d -> %d (%s)", actorId, targetId, amount, reason or ""))
+	Wallet.Changed:Fire(targetId, amount)
+	return true, amount
+end
+
+function Wallet.adminAdd(actorId, targetId, delta, reason)
+	if not Util.isInt(delta) then return false, "invalid amount" end
+	return Wallet.apply(targetId, delta, "ADMIN_ADD", reason, actorId)
+end
+
+function Wallet.log(userId, n)
+	local p = profile(userId)
+	if not p then return {} end
+	local out, start = {}, math.max(1, #p.Log - (n or 30) + 1)
+	for i = #p.Log, start, -1 do table.insert(out, p.Log[i]) end
+	return out
+end
+
+return Wallet
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Server/Wires.lua
+-- -------------------------------------------------------------------------
+-- Wire system: typed, labelled connections between placed items. Beams are the visuals; slot.wires is the graph.
+local TextService = game:GetService("TextService")
+local Config = require(game.ReplicatedStorage.FxieldShared.Config)
+local Util = require(game.ReplicatedStorage.FxieldShared.Util)
+local Logger = require(script.Parent.Logger)
+
+local Wires = {}
+Wires.ConnectionChanged = Instance.new("BindableEvent") -- (slotId, "added"|"removed", wireInfo) for your game logic
+
+local function anyPart(model)
+	return model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function endpoint(model, port, wireId, tag)
+	if port then
+		local a = model:FindFirstChild(port, true)
+		if a and a:IsA("Attachment") then return a, false end
+	end
+	local part = anyPart(model)
+	if not part then return nil end
+	local att = Instance.new("Attachment")
+	att.Name = "FXWire_" .. wireId .. "_" .. tag
+	att.WorldPosition = select(1, model:GetBoundingBox()).Position
+	att.Parent = part
+	return att, true
+end
+
+local function placeMid(w)
+	if not w.mid then return end
+	w.mid.Position = (w.attA.WorldPosition + w.attB.WorldPosition) / 2
+end
+
+local function info(w)
+	return { id = w.id, a = w.a, b = w.b, type = w.type, label = w.label, width = w.width, pa = w.pa, pb = w.pb }
+end
+
+local function filterLabel(player, label)
+	local ok, res = pcall(function()
+		local r = TextService:FilterStringAsync(label, player.UserId, Enum.TextFilterContext.PublicChat)
+		return r:GetNonChatStringForBroadcastAsync()
+	end)
+	if ok then return res end
+	return nil
+end
+
+-- opts: {a, b, type, label, width, pa, pb}; trustedLabel skips filtering (labels already filtered when first saved)
+function Wires.connect(slot, actor, opts, trustedLabel)
+	local cfg = Config.WireTypes[opts.type]
+	if not cfg then return false, "unknown wire type" end
+	if slot.wireCount >= Config.MaxWires then return false, "wire limit reached" end
+	local ma, mb = slot.items[opts.a], slot.items[opts.b]
+	if not ma or not mb or opts.a == opts.b then return false, "invalid endpoints" end
+	for _, w in pairs(slot.wires) do
+		if w.type == opts.type and ((w.a == opts.a and w.b == opts.b) or (w.a == opts.b and w.b == opts.a)) and w.pa == opts.pa and w.pb == opts.pb then
+			return false, "already connected"
+		end
+	end
+	local width = opts.width
+	if width == nil then width = 0.3 end
+	if not Util.isFiniteNumber(width) then return false, "invalid width" end
+	width = math.clamp(width, Config.MinWireWidth, Config.MaxWireWidth)
+	local label = ""
+	if opts.label ~= nil and opts.label ~= "" then
+		label = Util.cleanString(opts.label, Config.MaxLabelLength)
+		if not label then return false, "invalid label" end
+		if not trustedLabel then
+			label = filterLabel(actor, label)
+			if not label then return false, "label could not be filtered" end
+		end
+	end
+	if (opts.pa ~= nil and type(opts.pa) ~= "string") or (opts.pb ~= nil and type(opts.pb) ~= "string") then return false, "invalid port" end
+
+	local id = slot.nextWire
+	local attA, newA = endpoint(ma, opts.pa, id, "A")
+	local attB, newB = endpoint(mb, opts.pb, id, "B")
+	if not attA or not attB then
+		if attA and newA then attA:Destroy() end
+		if attB and newB then attB:Destroy() end
+		return false, "items have no connectable part"
+	end
+	if (attA.WorldPosition - attB.WorldPosition).Magnitude > cfg.MaxLength then
+		if newA then attA:Destroy() end
+		if newB then attB:Destroy() end
+		return false, "wire too long (max " .. cfg.MaxLength .. " studs for " .. opts.type .. ")"
+	end
+	slot.nextWire += 1
+
+	local beam = Instance.new("Beam")
+	beam.Name = "FXWire_" .. id
+	beam.Attachment0, beam.Attachment1 = attA, attB
+	beam.Width0, beam.Width1 = width, width
+	beam.Color = ColorSequence.new(cfg.Color)
+	beam.LightEmission = 0.6
+	beam.FaceCamera = true
+	beam.Segments = 8
+	beam.Parent = slot.wiresFolder
+	beam:SetAttribute("WireType", opts.type)
+
+	local w = { id = id, a = opts.a, b = opts.b, type = opts.type, label = label, width = width,
+		pa = opts.pa, pb = opts.pb, beam = beam, attA = attA, attB = attB, ownA = newA, ownB = newB }
+	if label ~= "" then
+		local mid = Instance.new("Part")
+		mid.Name = "FXWireLabel_" .. id
+		mid.Size = Vector3.new(0.2, 0.2, 0.2); mid.Transparency = 1; mid.Anchored = true
+		mid.CanCollide = false; mid.CanQuery = false; mid.CanTouch = false
+		local bb = Instance.new("BillboardGui")
+		bb.Size = UDim2.fromOffset(140, 26); bb.AlwaysOnTop = true; bb.MaxDistance = 120
+		local t = Instance.new("TextLabel")
+		t.Size = UDim2.fromScale(1, 1); t.BackgroundColor3 = Color3.new(0, 0, 0); t.BackgroundTransparency = 0.35
+		t.TextColor3 = cfg.Color; t.Font = Enum.Font.GothamBold; t.TextScaled = true; t.Text = label
+		t.Parent = bb; bb.Parent = mid; mid.Parent = slot.wiresFolder
+		w.mid = mid
+		placeMid(w)
+	end
+	slot.wires[id] = w
+	slot.wireCount += 1
+	Wires.ConnectionChanged:Fire(slot.id, "added", info(w))
+	Logger.info("Wires", string.format("slot %d wire %d %s %d<->%d", slot.id, id, opts.type, opts.a, opts.b))
+	return true, info(w)
+end
+
+function Wires.remove(slot, wireId)
+	local w = slot.wires[wireId]
+	if not w then return false, "no such wire" end
+	slot.wires[wireId] = nil
+	slot.wireCount -= 1
+	if w.beam then w.beam:Destroy() end
+	if w.mid then w.mid:Destroy() end
+	if w.ownA and w.attA then w.attA:Destroy() end
+	if w.ownB and w.attB then w.attB:Destroy() end
+	Wires.ConnectionChanged:Fire(slot.id, "removed", info(w))
+	return true
+end
+
+function Wires.removeForItem(slot, itemId)
+	local ids = {}
+	for id, w in pairs(slot.wires) do
+		if w.a == itemId or w.b == itemId then table.insert(ids, id) end
+	end
+	for _, id in ipairs(ids) do Wires.remove(slot, id) end
+end
+
+function Wires.refreshForItem(slot, itemId)
+	for _, w in pairs(slot.wires) do
+		if w.a == itemId or w.b == itemId then placeMid(w) end
+	end
+end
+
+function Wires.list(slot)
+	local out = {}
+	for _, w in pairs(slot.wires) do table.insert(out, info(w)) end
+	table.sort(out, function(x, y) return x.id < y.id end)
+	return out
+end
+
+return Wires
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Main.server.lua
+-- -------------------------------------------------------------------------
+-- Fxield by FxplayzOfficial | bootstrap. Drop the whole "Fxield" folder into ServerScriptService.
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local root = script.Parent
+
+-- shared modules must live in ReplicatedStorage so the client can require them
+root.Shared.Name = "FxieldShared"
+root.FxieldShared.Parent = RS
+
+local S = root.Server
+local Logger = require(S.Logger)
+local Store = require(S.Store)
+local Bases = require(S.Bases)
+local Catalog = require(S.Catalog)
+local Builds = require(S.Builds)
+local Purchasing = require(S.Purchasing)
+local RateLimiter = require(S.RateLimiter)
+local Net = require(S.Net)
+
+Logger.info("Boot", "Fxield " .. require(RS.FxieldShared.Config).Version .. " starting")
+Store.start()
+local count = Catalog.build()
+Logger.info("Boot", "catalogue indexed: " .. count .. " items")
+Bases.init()
+Builds.hook()
+Net.start()
+
+local function setup(player)
+	Store.load(player.UserId)
+	if not player.Parent then return end   -- left while loading
+	local client = root.Client:Clone()
+	client.Name = "FxieldClient"
+	client.Parent = player:WaitForChild("PlayerGui")
+end
+
+Players.PlayerAdded:Connect(function(p) task.spawn(setup, p) end)
+for _, p in ipairs(Players:GetPlayers()) do task.spawn(setup, p) end
+
+Players.PlayerRemoving:Connect(function(player)
+	Bases.release(player)            -- autosaves the build, clears the slot
+	Purchasing.release(player)
+	RateLimiter.clear(player)
+	if Store.get(player.UserId) then Store.release(player.UserId) end
+end)
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Client/Boot.client.lua
+-- -------------------------------------------------------------------------
+-- Fxield client bootstrap (cloned into PlayerGui by the server once the player's profile is loaded)
+local Net = require(script.Parent.Net)
+local UI = require(script.Parent.UI)
+local init = Net.call("Init")
+if not init.ok then warn("[Fxield] init failed: " .. tostring(init.err)) return end
+UI.start(init)
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Client/Net.lua
+-- -------------------------------------------------------------------------
+local RS = game:GetService("ReplicatedStorage")
+local remotes = RS:WaitForChild("FxieldRemotes")
+local Call, Push = remotes:WaitForChild("Call"), remotes:WaitForChild("Push")
+
+local Net = {}
+local handlers = {}
+
+function Net.call(action, payload)
+	local ok, res = pcall(function() return Call:InvokeServer(action, payload or {}) end)
+	if not ok or type(res) ~= "table" then return { ok = false, err = "network error" } end
+	return res
+end
+
+function Net.on(event, fn) handlers[event] = fn end
+
+Push.OnClientEvent:Connect(function(event, data)
+	local h = handlers[event]
+	if h then h(data) end
+end)
+
+return Net
+
+
+-- -------------------------------------------------------------------------
+-- MODULE: Fxield/Client/UI.lua
+-- -------------------------------------------------------------------------
+-- Fxield UI + client controllers (catalogue/queue, placement preview, wire preview, images, bases, money).
+-- The client only REQUESTS; the server validates and applies everything.
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Net = require(script.Parent.Net)
+local Util = require(RS:WaitForChild("FxieldShared").Util)
+
+local player = Players.LocalPlayer
+local mouse = player:GetMouse()
+local UI = {}
+
+local T = {
+	bg = Color3.fromRGB(20, 22, 28), panel = Color3.fromRGB(32, 35, 44), row = Color3.fromRGB(42, 46, 58),
+	accent = Color3.fromRGB(0, 200, 255), text = Color3.new(1, 1, 1), dim = Color3.fromRGB(165, 170, 185),
+	bad = Color3.fromRGB(255, 100, 100), good = Color3.fromRGB(90, 225, 150),
+}
+
+local S = { init = nil, catalog = {}, byKey = {}, queue = {}, inventory = {}, balance = 0, slotId = nil }
+local statusLabel, balanceLabel
+
+local function mk(class, props, parent)
+	local i = Instance.new(class)
+	for k, v in pairs(props or {}) do i[k] = v end
+	i.Parent = parent
+	return i
+end
+local function round(i, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, i) return i end
+local function lbl(parent, text, props)
+	props = props or {}
+	props.Text = text; props.BackgroundTransparency = 1; props.TextColor3 = props.TextColor3 or T.text
+	props.Font = props.Font or Enum.Font.Gotham; props.TextSize = props.TextSize or 14
+	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+	props.Size = props.Size or UDim2.new(1, 0, 0, 22)
+	return mk("TextLabel", props, parent)
+end
+local function btn(parent, text, cb, props)
+	props = props or {}
+	props.Text = text; props.BackgroundColor3 = props.BackgroundColor3 or T.accent
+	props.TextColor3 = props.TextColor3 or Color3.new(0, 0, 0); props.Font = Enum.Font.GothamBold
+	props.TextSize = props.TextSize or 14; props.Size = props.Size or UDim2.new(0, 90, 0, 32); props.AutoButtonColor = true
+	local b = round(mk("TextButton", props, parent))
+	b.Activated:Connect(function() task.spawn(cb) end)
+	return b
+end
+local function box(parent, placeholder, props)
+	props = props or {}
+	props.PlaceholderText = placeholder; props.Text = props.Text or ""; props.ClearTextOnFocus = false
+	props.BackgroundColor3 = T.row; props.TextColor3 = T.text; props.PlaceholderColor3 = T.dim
+	props.Font = Enum.Font.Gotham; props.TextSize = 14; props.Size = props.Size or UDim2.new(1, 0, 0, 32)
+	return round(mk("TextBox", props, parent))
+end
+local function stack(parent, props)
+	props = props or {}
+	props.BackgroundColor3 = props.BackgroundColor3 or T.panel
+	local f = mk("ScrollingFrame", props, parent)
+	f.ScrollBarThickness = 4; f.AutomaticCanvasSize = Enum.AutomaticSize.Y; f.CanvasSize = UDim2.new()
+	mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, f)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) }, f)
+	return round(f)
+end
+local function rowFrame(parent, h)
+	local r = round(mk("Frame", { Size = UDim2.new(1, -8, 0, h or 34), BackgroundColor3 = T.row }, parent))
+	return r
+end
+local function clearChildren(f)
+	for _, c in ipairs(f:GetChildren()) do
+		if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
+	end
+end
+local function status(msg, bad)
+	if statusLabel then statusLabel.Text = msg; statusLabel.TextColor3 = bad and T.bad or T.good end
+end
+local function fmt(n) return Util.formatNumber(n) end
+local function setBalance(b)
+	S.balance = b
+	if balanceLabel then balanceLabel.Text = fmt(b) .. " " .. (S.init and S.init.currency or "FX") end
+end
+local function setInventory(inv) if inv then S.inventory = inv end end
+
+-- Shared helpers -----------------------------------------------------------------
+local function modelForKey(key)
+	local cur = workspace:FindFirstChild("Purchasables")
+	for part in string.gmatch(key, "[^/]+") do
+		cur = cur and cur:FindFirstChild(part)
+	end
+	return cur and cur:FindFirstChild("Model")
+end
+
+local function itemFromTarget(inst)
+	while inst and inst ~= workspace do
+		if inst:IsA("Model") and inst:GetAttribute("FXItemId") then return inst end
+		inst = inst.Parent
+	end
+end
+local function slotOfItem(model)
+	local f = model.Parent and model.Parent.Parent
+	return f and tonumber(string.match(f.Name, "^Slot_(%d+)$"))
+end
+
+local selectCB, selectHint
+UIS.InputBegan:Connect(function(input, processed)
+	if processed or not selectCB then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		local m = itemFromTarget(mouse.Target)
+		if m then selectCB(m) end
+	end
+end)
+
+-- Placement controller ------------------------------------------------------------
+local P = { key = nil, ghost = nil, rot = 0, rotStep = 45, grid = 1, yOffset = 0, multi = false, pending = {}, active = false, lift = 0, valid = false }
+local ghostFolder = mk("Folder", { Name = "FXGhost" }, workspace)
+mouse.TargetFilter = ghostFolder
+
+local function stripGhost(m)
+	for _, d in ipairs(m:GetDescendants()) do
+		if d:IsA("BaseScript") or d:IsA("Sound") then d:Destroy()
+		elseif d:IsA("BasePart") then d.Anchored = true; d.CanCollide = false; d.CanQuery = false; d.CanTouch = false; d.Transparency = math.max(d.Transparency, 0.55)
+		end
+	end
+end
+local function makeGhost(key)
+	local src = modelForKey(key)
+	if not src then return nil end
+	local g = src:Clone()
+	stripGhost(g)
+	g.Parent = ghostFolder
+	local bbCF, bbSize = g:GetBoundingBox()
+	P.lift = g:GetPivot().Position.Y - (bbCF.Position.Y - bbSize.Y / 2)
+	return g
+end
+local function stopPlacing()
+	P.active = false
+	if P.ghost then P.ghost:Destroy(); P.ghost = nil end
+	for _, p in ipairs(P.pending) do p.ghost:Destroy() end
+	P.pending = {}
+end
+local function startPlacing(key)
+	stopPlacing()
+	P.key = key
+	P.ghost = makeGhost(key)
+	P.active = P.ghost ~= nil
+	if not P.active then status("Cannot preview that item", true) end
+end
+local function snap(v, s) return math.round(v / s) * s end
+local function baseFor(slotId) local f = workspace:FindFirstChild("FxieldBases"); return f and f:FindFirstChild("Base_" .. tostring(slotId)) end
+local function insideBase(pos)
+	local base = baseFor(S.slotId)
+	if not base then return false end
+	local rel = base.CFrame:PointToObjectSpace(pos)
+	local h = base.Size / 2
+	return math.abs(rel.X) <= h.X and math.abs(rel.Z) <= h.Z and rel.Y >= h.Y - 2
+end
+RunService.RenderStepped:Connect(function()
+	if not (P.active and P.ghost) then return end
+	local hit = mouse.Hit.Position
+	local pos = Vector3.new(snap(hit.X, P.grid), hit.Y + P.lift + P.yOffset, snap(hit.Z, P.grid))
+	local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(P.rot), 0)
+	P.ghost:PivotTo(cf)
+	P.valid = insideBase(pos)
+	local color = P.valid and T.good or T.bad
+	for _, d in ipairs(P.ghost:GetDescendants()) do
+		if d:IsA("BasePart") then d.Color = color end
+	end
+end)
+local function currentCF() return P.ghost and P.ghost:GetPivot() end
+
+-- Wire preview ---------------------------------------------------------------------
+local W = { a = nil, b = nil, type = nil, width = 0.3, label = "" }
+local previewLine = mk("Part", { Name = "FXWirePreview", Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, Material = Enum.Material.Neon, Transparency = 0.2, Size = Vector3.new(0.2, 0.2, 0.2) }, nil)
+local function updateWirePreview()
+	if W.a and W.b and W.a.Parent and W.b.Parent and W.type then
+		local pa, pb = W.a:GetBoundingBox().Position, W.b:GetBoundingBox().Position
+		local len = (pb - pa).Magnitude
+		previewLine.Size = Vector3.new(W.width, W.width, math.max(len, 0.1))
+		previewLine.CFrame = CFrame.lookAt((pa + pb) / 2, pb)
+		previewLine.Color = S.init.wireTypes[W.type].Color
+		previewLine.Parent = ghostFolder
+	else
+		previewLine.Parent = nil
+	end
+end
+
+-- Tabs -------------------------------------------------------------------------------
+local pages, tabButtons = {}, {}
+local builders = {}
+
+local function showTab(name)
+	for n, p in pairs(pages) do p.Visible = (n == name) end
+	for n, b in pairs(tabButtons) do b.BackgroundColor3 = (n == name) and T.accent or T.row; b.TextColor3 = (n == name) and Color3.new(0, 0, 0) or T.text end
+	if builders[name] and builders[name].refresh then task.spawn(builders[name].refresh) end
+	if name ~= "Place" then stopPlacing() end
+	if name ~= "Wires" and name ~= "Images" then selectCB = nil end
+	if name ~= "Wires" then W.a, W.b = nil, nil; updateWirePreview() end
+end
+
+-- SHOP ----------------------------------------------------------------------------------
+local function buildShop(page)
+	local search = box(page, "Search catalogue (name or category)", { LayoutOrder = 1 })
+	local results = stack(page, { Size = UDim2.new(1, 0, 0, 170), LayoutOrder = 2 })
+	lbl(page, "Purchase queue", { LayoutOrder = 3, Font = Enum.Font.GothamBold })
+	local queue = stack(page, { Size = UDim2.new(1, 0, 0, 110), LayoutOrder = 4 })
+	local total = lbl(page, "Total: 0", { LayoutOrder = 5 })
+	local actions = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 6 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, actions)
+	local progress = lbl(page, "", { LayoutOrder = 7 })
+	local report = stack(page, { Size = UDim2.new(1, 0, 0, 90), LayoutOrder = 8 })
+
+	local function renderQueue()
+		clearChildren(queue)
+		local sum = 0
+		for i, q in ipairs(S.queue) do
+			local e = S.byKey[q.key]
+			sum += e.price * q.qty
+			local r = rowFrame(queue)
+			lbl(r, e.name .. " x" .. q.qty, { Size = UDim2.new(1, -150, 1, 0), Position = UDim2.fromOffset(6, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			lbl(r, fmt(e.price * q.qty), { Size = UDim2.fromOffset(60, 34), Position = UDim2.new(1, -140, 0, 0), TextColor3 = T.dim })
+			btn(r, "X", function() table.remove(S.queue, i); renderQueue() end, { Size = UDim2.fromOffset(30, 26), Position = UDim2.new(1, -36, 0, 4), BackgroundColor3 = T.bad })
+		end
+		total.Text = "Total: " .. fmt(sum) .. "   |   Balance: " .. fmt(S.balance)
+	end
+	local function renderResults()
+		clearChildren(results)
+		local q = string.lower(search.Text)
+		local shown = 0
+		for _, e in ipairs(S.catalog) do
+			if q == "" or string.find(string.lower(e.name), q, 1, true) or string.find(string.lower(e.category), q, 1, true) then
+				shown += 1
+				if shown > 60 then break end
+				local r = rowFrame(results)
+				lbl(r, e.name, { Size = UDim2.new(1, -190, 1, 0), Position = UDim2.fromOffset(6, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+				lbl(r, fmt(e.price), { Size = UDim2.fromOffset(56, 34), Position = UDim2.new(1, -184, 0, 0), TextColor3 = T.dim })
+				local qty = box(r, "1", { Text = "1", Size = UDim2.fromOffset(40, 26), Position = UDim2.new(1, -124, 0, 4) })
+				btn(r, "Queue", function()
+					local n = tonumber(qty.Text)
+					if not n or n % 1 ~= 0 or n < 1 or n > S.init.limits.maxQty then status("Quantity must be 1-" .. S.init.limits.maxQty, true) return end
+					for _, x in ipairs(S.queue) do if x.key == e.key then x.qty = math.min(S.init.limits.maxQty, x.qty + n); renderQueue() return end end
+					if #S.queue >= S.init.limits.maxQueue then status("Queue is full", true) return end
+					table.insert(S.queue, { key = e.key, qty = n }); renderQueue()
+				end, { Size = UDim2.fromOffset(76, 26), Position = UDim2.new(1, -80, 0, 4) })
+			end
+		end
+	end
+	search:GetPropertyChangedSignal("Text"):Connect(renderResults)
+	btn(actions, "Buy all", function()
+		if #S.queue == 0 then status("Queue is empty", true) return end
+		progress.Text = "Purchasing..."
+		local res = Net.call("Purchase_Batch", { entries = S.queue })
+		if not res.ok then progress.Text = ""; status(res.err, true) return end
+		clearChildren(report)
+		local okN = 0
+		for _, r in ipairs(res.results) do
+			if r.ok then okN += 1 end
+			local row = rowFrame(report, 26)
+			lbl(row, (r.ok and "OK  " or "FAIL  ") .. r.name .. " x" .. r.qty .. (r.ok and ("  -" .. fmt(r.cost)) or ("  (" .. tostring(r.err) .. ")")),
+				{ Size = UDim2.new(1, -8, 1, 0), Position = UDim2.fromOffset(6, 0), TextColor3 = r.ok and T.good or T.bad, TextTruncate = Enum.TextTruncate.AtEnd })
+		end
+		-- keep only failed entries in the queue so a retry is one tap
+		local keep = {}
+		for i, r in ipairs(res.results) do if not r.ok then table.insert(keep, { key = r.key, qty = r.qty }) end end
+		S.queue = keep
+		setBalance(res.balance); setInventory(res.inventory); renderQueue()
+		progress.Text = string.format("Done: %d/%d entries bought, %s spent", okN, #res.results, fmt(res.spent))
+		status("Purchase finished", okN < #res.results)
+	end, { Size = UDim2.fromOffset(110, 32) })
+	btn(actions, "Clear queue", function() S.queue = {}; renderQueue() end, { Size = UDim2.fromOffset(110, 32), BackgroundColor3 = T.row, TextColor3 = T.text })
+	Net.on("PurchaseProgress", function(d) progress.Text = string.format("Purchasing... %d/%d", d.done, d.total) end)
+	builders.Shop = { refresh = function()
+		if #S.catalog == 0 then
+			local r = Net.call("Catalog_List")
+			if r.ok then
+				S.catalog = r.items
+				for _, e in ipairs(r.items) do S.byKey[e.key] = e end
+			else status(r.err, true) end
+		end
+		renderResults(); renderQueue()
+	end }
+end
+
+-- PLACE ---------------------------------------------------------------------------------
+local function buildPlace(page)
+	local info = lbl(page, "Pick an item you own, aim, then Place.", { LayoutOrder = 1 })
+	local inv = stack(page, { Size = UDim2.new(1, 0, 0, 120), LayoutOrder = 2 })
+	local controls = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 3 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Wraps = true, Padding = UDim.new(0, 4) }, controls)
+	local function b(text, cb, w) return btn(controls, text, cb, { Size = UDim2.fromOffset(w or 84, 30), BackgroundColor3 = T.row, TextColor3 = T.text }) end
+	local settings = lbl(page, "", { LayoutOrder = 4, TextColor3 = T.dim })
+	local function upd() settings.Text = string.format("Rot %d  step %d  grid %s  height %+.2f  multi:%s  queued:%d", P.rot % 360, P.rotStep, tostring(P.grid), P.yOffset, tostring(P.multi), #P.pending) end
+	local rotSteps, gridSteps = { 15, 45, 90 }, { 0.25, 0.5, 1, 2, 4 }
+	b("Rot -", function() P.rot -= P.rotStep; upd() end)
+	b("Rot +", function() P.rot += P.rotStep; upd() end)
+	b("Step", function() local i = table.find(rotSteps, P.rotStep) or 1; P.rotStep = rotSteps[i % #rotSteps + 1]; upd() end)
+	b("Grid", function() local i = table.find(gridSteps, P.grid) or 1; P.grid = gridSteps[i % #gridSteps + 1]; upd() end)
+	b("Up", function() P.yOffset += P.grid; upd() end)
+	b("Down", function() P.yOffset -= P.grid; upd() end)
+	b("Multi", function() P.multi = not P.multi; upd() end)
+	b("Cancel", function() stopPlacing(); info.Text = "Placement cancelled"; upd() end)
+	local act = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 5 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, act)
+
+	local function renderInv()
+		clearChildren(inv)
+		for key, n in pairs(S.inventory) do
+			local e = S.byKey[key]
+			local r = rowFrame(inv)
+			lbl(r, (e and e.name or key) .. "  x" .. n, { Size = UDim2.new(1, -90, 1, 0), Position = UDim2.fromOffset(6, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			btn(r, "Select", function() startPlacing(key); info.Text = "Aim and tap Place. Selected: " .. (e and e.name or key); upd() end, { Size = UDim2.fromOffset(70, 26), Position = UDim2.new(1, -76, 0, 4) })
+		end
+	end
+	btn(act, "Place", function()
+		if not (P.active and P.ghost) then status("Select an item first", true) return end
+		if not S.slotId then status("Claim a base first (Base tab)", true) return end
+		local cf = currentCF()
+		if P.multi then
+			local g = P.ghost:Clone(); g.Parent = ghostFolder
+			table.insert(P.pending, { key = P.key, cf = Util.packCF(cf), ghost = g }); upd(); return
+		end
+		local r = Net.call("Place_Item", { key = P.key, cf = Util.packCF(cf) })
+		if r.ok then setInventory(r.inventory); renderInv(); status("Placed") if (S.inventory[P.key] or 0) <= 0 then stopPlacing() end
+		else status(r.err, true) end
+	end, { Size = UDim2.fromOffset(90, 32) })
+	btn(act, "Commit multi", function()
+		if #P.pending == 0 then status("Nothing queued", true) return end
+		local items = {}
+		for i, p in ipairs(P.pending) do items[i] = { key = p.key, cf = p.cf } end
+		local r = Net.call("Place_Many", { items = items })
+		if not r.ok then status(r.err, true) return end
+		for _, p in ipairs(P.pending) do p.ghost:Destroy() end
+		P.pending = {}
+		setInventory(r.inventory); renderInv(); upd()
+		status(string.format("Placed %d/%d", r.placed, #items), r.placed < #items)
+	end, { Size = UDim2.fromOffset(120, 32) })
+	btn(act, "Move/Remove", function()
+		stopPlacing()
+		status("Tap a placed item")
+		selectCB = function(m)
+			selectCB = nil
+			local id, slot = m:GetAttribute("FXItemId"), slotOfItem(m)
+			local cf = Util.packCF(m:GetPivot())
+			info.Text = "Selected " .. m.Name .. " (#" .. id .. "). Use Move here / Remove."
+			P.moveTarget = { id = id, slot = slot }
+		end
+	end, { Size = UDim2.fromOffset(110, 32), BackgroundColor3 = T.row, TextColor3 = T.text })
+	local act2 = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 6 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, act2)
+	btn(act2, "Move here", function()
+		local t = P.moveTarget
+		if not t then status("Select an item first", true) return end
+		local hit = mouse.Hit.Position
+		local m = workspace.FxieldBases["Slot_" .. t.slot].Placed:GetChildren()
+		local target
+		for _, x in ipairs(m) do if x:GetAttribute("FXItemId") == t.id then target = x end end
+		if not target then status("Item no longer exists", true) return end
+		local cur = target:GetPivot()
+		local cf = CFrame.new(snap(hit.X, P.grid), hit.Y + P.yOffset + 2, snap(hit.Z, P.grid)) * (cur - cur.Position) * CFrame.Angles(0, math.rad(P.rot), 0)
+		local r = Net.call("Place_Move", { id = t.id, slot = t.slot, cf = Util.packCF(cf) })
+		status(r.ok and "Moved" or r.err, not r.ok)
+	end, { Size = UDim2.fromOffset(100, 32) })
+	btn(act2, "Remove", function()
+		local t = P.moveTarget
+		if not t then status("Select an item first", true) return end
+		local r = Net.call("Place_Remove", { ids = { t.id }, slot = t.slot })
+		if r.ok then setInventory(r.inventory); renderInv(); P.moveTarget = nil; status("Removed " .. r.removed .. " (returned to inventory)") else status(r.err, true) end
+	end, { Size = UDim2.fromOffset(90, 32), BackgroundColor3 = T.bad })
+	upd()
+	builders.Place = { refresh = function()
+		if #S.catalog == 0 then local r = Net.call("Catalog_List"); if r.ok then S.catalog = r.items; for _, e in ipairs(r.items) do S.byKey[e.key] = e end end end
+		local r = Net.call("Inventory_Get"); if r.ok then setInventory(r.inventory); setBalance(r.balance) end
+		renderInv()
+	end }
+end
+
+-- WIRES ---------------------------------------------------------------------------------
+local function buildWires(page)
+	local info = lbl(page, "1) pick type  2) Select A / Select B  3) Connect", { LayoutOrder = 1, TextWrapped = true, Size = UDim2.new(1, 0, 0, 36) })
+	local types = mk("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, LayoutOrder = 2 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, types)
+	for name, cfg in pairs(S.init.wireTypes) do
+		btn(types, name, function() W.type = name; info.Text = "Type: " .. name .. " (max " .. cfg.MaxLength .. " studs)"; updateWirePreview() end,
+			{ Size = UDim2.fromOffset(84, 30), BackgroundColor3 = cfg.Color })
+	end
+	local label = box(page, "Label (optional, max " .. S.init.limits.maxLabel .. ")", { LayoutOrder = 3 })
+	local width = box(page, "Width " .. S.init.limits.minWidth .. "-" .. S.init.limits.maxWidth, { LayoutOrder = 4, Text = "0.3" })
+	local sel = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 5 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, sel)
+	local list = stack(page, { Size = UDim2.new(1, 0, 0, 130), LayoutOrder = 7 })
+
+	local function pick(which)
+		status("Tap an item to set " .. which)
+		selectCB = function(m)
+			selectCB = nil
+			W[string.lower(which)] = m
+			info.Text = which .. " = " .. m.Name .. " #" .. m:GetAttribute("FXItemId")
+			updateWirePreview()
+		end
+	end
+	local function refreshList()
+		clearChildren(list)
+		local slot = S.slotId
+		if not slot then return end
+		local r = Net.call("Base_Items", { slot = slot })
+		if not r.ok then status(r.err, true) return end
+		for _, w in ipairs(r.wires) do
+			local row = rowFrame(list)
+			lbl(row, string.format("#%d %s %d-%d %s", w.id, w.type, w.a, w.b, w.label), { Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(6, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			btn(row, "Del", function()
+				local rr = Net.call("Wire_Remove", { id = w.id, slot = slot })
+				status(rr.ok and "Wire removed" or rr.err, not rr.ok)
+				refreshList()
+			end, { Size = UDim2.fromOffset(46, 26), Position = UDim2.new(1, -52, 0, 4), BackgroundColor3 = T.bad })
+		end
+	end
+	btn(sel, "Select A", function() pick("A") end, { BackgroundColor3 = T.row, TextColor3 = T.text })
+	btn(sel, "Select B", function() pick("B") end, { BackgroundColor3 = T.row, TextColor3 = T.text })
+	btn(sel, "Connect", function()
+		if not (W.a and W.b and W.type) then status("Choose a type and both endpoints", true) return end
+		local w = tonumber(width.Text)
+		local r = Net.call("Wire_Connect", { a = W.a:GetAttribute("FXItemId"), b = W.b:GetAttribute("FXItemId"), slot = slotOfItem(W.a), type = W.type, label = label.Text, width = w })
+		if r.ok then status("Connected"); W.a, W.b = nil, nil; updateWirePreview(); refreshList() else status(r.err, true) end
+	end)
+	width:GetPropertyChangedSignal("Text"):Connect(function() W.width = math.clamp(tonumber(width.Text) or 0.3, S.init.limits.minWidth, S.init.limits.maxWidth); updateWirePreview() end)
+	lbl(page, "Existing wires (saved with your builds, restored on reload)", { LayoutOrder = 6, TextColor3 = T.dim })
+	builders.Wires = { refresh = refreshList }
+end
+
+-- IMAGES --------------------------------------------------------------------------------
+local function buildImages(page)
+	local id = box(page, "Image asset id", { LayoutOrder = 1 })
+	local preview = round(mk("ImageLabel", { Size = UDim2.new(1, 0, 0, 120), BackgroundColor3 = T.row, ScaleType = Enum.ScaleType.Fit, LayoutOrder = 2 }, page))
+	local msg = lbl(page, "", { LayoutOrder = 3, TextColor3 = T.dim })
+	local faces = { "Front", "Back", "Top", "Bottom", "Left", "Right" }
+	local face = 1
+	local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 4 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), Wraps = true }, row)
+	local target
+	local presets = stack(page, { Size = UDim2.new(1, 0, 0, 90), LayoutOrder = 6 })
+	local name = box(page, "Preset name", { LayoutOrder = 5 })
+	local function assetId() return tonumber(id.Text) end
+	local function previewIt()
+		local a = assetId()
+		if not a or a % 1 ~= 0 then msg.Text = "Enter a numeric asset id"; return false end
+		preview.Image = "rbxassetid://" .. a
+		local r = Net.call("Image_Validate", { assetId = a })
+		if not r.ok then msg.Text = r.err; return false end
+		msg.Text = r.valid and (r.allowed and "Valid image - allowed" or "Valid image but NOT on the allowed list") or ("Rejected: " .. tostring(r.reason))
+		msg.TextColor3 = (r.valid and r.allowed) and T.good or T.bad
+		return r.valid and r.allowed
+	end
+	local function b(text, cb) return btn(row, text, cb, { Size = UDim2.fromOffset(88, 30), BackgroundColor3 = T.row, TextColor3 = T.text }) end
+	b("Preview", previewIt)
+	b("Target", function() status("Tap an item"); selectCB = function(m) selectCB = nil; target = m; msg.Text = "Target: " .. m.Name; msg.TextColor3 = T.text end end)
+	local faceBtn = b("Face: Front", function() end)
+	faceBtn.Activated:Connect(function() face = face % #faces + 1; faceBtn.Text = "Face: " .. faces[face] end)
+	b("Apply", function()
+		if not target or not target.Parent then status("Pick a target item", true) return end
+		local r = Net.call("Image_Apply", { id = target:GetAttribute("FXItemId"), slot = slotOfItem(target), face = faces[face], assetId = assetId() })
+		status(r.ok and "Image applied" or r.err, not r.ok)
+	end)
+	b("Clear face", function()
+		if not target or not target.Parent then status("Pick a target item", true) return end
+		local r = Net.call("Image_Clear", { id = target:GetAttribute("FXItemId"), slot = slotOfItem(target), face = faces[face] })
+		status(r.ok and "Cleared" or r.err, not r.ok)
+	end)
+	local function refreshPresets()
+		clearChildren(presets)
+		local r = Net.call("Image_Configs")
+		if not r.ok then return end
+		for n, a in pairs(r.configs) do
+			local rw = rowFrame(presets)
+			lbl(rw, n .. "  (" .. a .. ")", { Size = UDim2.new(1, -70, 1, 0), Position = UDim2.fromOffset(6, 0) })
+			btn(rw, "Use", function() id.Text = tostring(a); previewIt() end, { Size = UDim2.fromOffset(56, 26), Position = UDim2.new(1, -62, 0, 4) })
+		end
+	end
+	b("Save preset", function()
+		local r = Net.call("Image_SaveConfig", { name = name.Text, assetId = assetId() })
+		status(r.ok and "Preset saved" or r.err, not r.ok)
+		refreshPresets()
+	end)
+	if S.init.isAdmin then
+		b("Allow (admin)", function()
+			local r = Net.call("Admin_AllowImage", { assetId = assetId() })
+			status(r.ok and "Added to allowlist" or r.err, not r.ok)
+		end)
+	end
+	builders.Images = { refresh = refreshPresets }
+end
+
+-- BASE ----------------------------------------------------------------------------------
+local function buildBase(page)
+	local slots = stack(page, { Size = UDim2.new(1, 0, 0, 150), LayoutOrder = 1 })
+	local trustRow = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 2 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, trustRow)
+	local trustBox = box(trustRow, "UserId to allow building", { Size = UDim2.new(0, 170, 0, 32) })
+	local buildName = box(page, "Build name", { LayoutOrder = 4 })
+	local buildRow = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 5 }, page)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, buildRow)
+	local builds = stack(page, { Size = UDim2.new(1, 0, 0, 120), LayoutOrder = 6 })
+	local trustedLbl = lbl(page, "", { LayoutOrder = 3, TextColor3 = T.dim, TextWrapped = true, Size = UDim2.new(1, 0, 0, 30) })
+
+	local refresh
+	local function refreshBuilds()
+		clearChildren(builds)
+		local r = Net.call("Build_List")
+		if not r.ok then return end
+		for _, bd in ipairs(r.builds) do
+			local row = rowFrame(builds)
+			lbl(row, string.format("%s  (%d items, %d wires)", bd.name, bd.items, bd.wires), { Size = UDim2.new(1, -130, 1, 0), Position = UDim2.fromOffset(6, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			btn(row, "Load", function()
+				local rr = Net.call("Build_Load", { name = bd.name })
+				if rr.ok then
+					setInventory(rr.inventory)
+					local miss = 0
+					for _, n in pairs(rr.report.missing) do miss += n end
+					status(string.format("Loaded: %d placed, %d missing from inventory, %d wires skipped", rr.report.placed, miss, rr.report.wiresSkipped), miss > 0)
+				else status(rr.err, true) end
+			end, { Size = UDim2.fromOffset(46, 26), Position = UDim2.new(1, -124, 0, 4) })
+			btn(row, "Del", function() local rr = Net.call("Build_Delete", { name = bd.name }); status(rr.ok and "Deleted" or rr.err, not rr.ok); refreshBuilds() end,
+				{ Size = UDim2.fromOffset(46, 26), Position = UDim2.new(1, -52, 0, 4), BackgroundColor3 = T.bad })
+		end
+	end
+	refresh = function()
+		clearChildren(slots)
+		local r = Net.call("Base_List")
+		if not r.ok then status(r.err, true) return end
+		S.slotId = r.mine
+		local t = {}
+		for k in pairs(r.trusted) do table.insert(t, k) end
+		trustedLbl.Text = "Allowed builders: " .. (#t > 0 and table.concat(t, ", ") or "none")
+		for _, s in ipairs(r.slots) do
+			local row = rowFrame(slots)
+			local owner = s.ownerName and (s.ownerName .. " | " .. s.items .. " items, " .. s.wires .. " wires") or "free"
+			lbl(row, "Base " .. s.id .. ": " .. owner, { Size = UDim2.new(1, -90, 1, 0), Position = UDim2.fromOffset(6, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+			if not s.ownerId and not r.mine then
+				btn(row, "Claim", function()
+					local rr = Net.call("Base_Claim", { slot = s.id })
+					status(rr.ok and "Base claimed (autosave restored if any)" or rr.err, not rr.ok); if rr.ok then setInventory(rr.inventory) end
+					refresh()
+				end, { Size = UDim2.fromOffset(60, 26), Position = UDim2.new(1, -66, 0, 4) })
+			elseif s.id == r.mine then
+				btn(row, "Release", function()
+					local rr = Net.call("Base_Release"); status(rr.ok and "Base released (build autosaved)" or rr.err, not rr.ok); refresh()
+				end, { Size = UDim2.fromOffset(70, 26), Position = UDim2.new(1, -76, 0, 4), BackgroundColor3 = T.bad })
+			end
+		end
+		refreshBuilds()
+	end
+	btn(trustRow, "Allow", function() local rr = Net.call("Base_Trust", { userId = tonumber(trustBox.Text), enabled = true }); status(rr.ok and "Builder allowed" or rr.err, not rr.ok); refresh() end, { Size = UDim2.fromOffset(60, 32) })
+	btn(trustRow, "Revoke", function() local rr = Net.call("Base_Trust", { userId = tonumber(trustBox.Text), enabled = false }); status(rr.ok and "Builder revoked" or rr.err, not rr.ok); refresh() end, { Size = UDim2.fromOffset(66, 32), BackgroundColor3 = T.bad })
+	btn(buildRow, "Save build", function() local rr = Net.call("Build_Save", { name = buildName.Text }); status(rr.ok and ("Saved (" .. rr.items .. " items)") or rr.err, not rr.ok); refreshBuilds() end, { Size = UDim2.fromOffset(100, 32) })
+	btn(buildRow, "Clear base", function() local rr = Net.call("Place_Clear"); if rr.ok then setInventory(rr.inventory); status("Cleared " .. rr.removed .. " items (returned to inventory)") else status(rr.err, true) end end, { Size = UDim2.fromOffset(100, 32), BackgroundColor3 = T.bad })
+	builders.Base = { refresh = refresh }
+end
+
+-- MONEY / LOGS --------------------------------------------------------------------------
+local function buildMoney(page)
+	local bal = lbl(page, "", { LayoutOrder = 1, Font = Enum.Font.GothamBold, TextSize = 18, Size = UDim2.new(1, 0, 0, 28) })
+	local log = stack(page, { Size = UDim2.new(1, 0, 0, 130), LayoutOrder = 2 })
+	local selectedUser
+	local playersList, amount, reason
+	local function showLog(entries)
+		clearChildren(log)
+		for _, e in ipairs(entries) do
+			local row = rowFrame(log, 26)
+			lbl(row, string.format("#%d %s %+d -> %d %s", e.id, e.kind, e.delta, e.bal, e.reason or ""), { Size = UDim2.new(1, -8, 1, 0), Position = UDim2.fromOffset(6, 0), TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
+		end
+	end
+	local function refreshAdmin()
+		if not playersList then return end
+		clearChildren(playersList)
+		local r = Net.call("Admin_Players")
+		if not r.ok then status(r.err, true) return end
+		for _, p in ipairs(r.players) do
+			local row = rowFrame(playersList)
+			lbl(row, p.name .. "  " .. fmt(p.balance), { Size = UDim2.new(1, -70, 1, 0), Position = UDim2.fromOffset(6, 0) })
+			btn(row, "Pick", function() selectedUser = p.userId; status("Selected " .. p.name)
+				local lr = Net.call("Admin_TargetLog", { userId = p.userId }); if lr.ok then showLog(lr.log) end
+			end, { Size = UDim2.fromOffset(56, 26), Position = UDim2.new(1, -62, 0, 4) })
+		end
+	end
+	if S.init.isAdmin then
+		lbl(page, "ADMIN: test currency editor (server validated + logged)", { LayoutOrder = 3, TextColor3 = T.accent, Font = Enum.Font.GothamBold })
+		playersList = stack(page, { Size = UDim2.new(1, 0, 0, 100), LayoutOrder = 4 })
+		amount = box(page, "Amount (whole number)", { LayoutOrder = 5 })
+		reason = box(page, "Reason (logged)", { LayoutOrder = 6 })
+		local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 7 }, page)
+		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, row)
+		local function go(action)
+			if not selectedUser then status("Pick a player", true) return end
+			local r = Net.call(action, { userId = selectedUser, amount = tonumber(amount.Text), reason = reason.Text })
+			status(r.ok and ("Balance now " .. fmt(r.balance)) or r.err, not r.ok)
+			refreshAdmin()
+		end
+		btn(row, "Set balance", function() go("Admin_SetBalance") end, { Size = UDim2.fromOffset(100, 32) })
+		btn(row, "Add / subtract", function() go("Admin_AddBalance") end, { Size = UDim2.fromOffset(110, 32), BackgroundColor3 = T.row, TextColor3 = T.text })
+		btn(row, "Server log", function()
+			local r = Net.call("Admin_Logs")
+			if not r.ok then status(r.err, true) return end
+			clearChildren(log)
+			for _, e in ipairs(r.logs) do
+				local rw = rowFrame(log, 26)
+				lbl(rw, string.format("[%s] %s: %s", e.level, e.cat, e.msg), { Size = UDim2.new(1, -8, 1, 0), Position = UDim2.fromOffset(6, 0), TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
+			end
+		end, { Size = UDim2.fromOffset(90, 32), BackgroundColor3 = T.row, TextColor3 = T.text })
+	end
+	builders.Money = { refresh = function()
+		local r = Net.call("Wallet_Get"); if r.ok then setBalance(r.balance); bal.Text = "Balance: " .. fmt(r.balance) .. " " .. S.init.currency end
+		local lr = Net.call("Wallet_Log"); if lr.ok then showLog(lr.log) end
+		refreshAdmin()
+	end }
+end
+
+-- Window ---------------------------------------------------------------------------------
+function UI.start(init)
+	S.init, S.slotId = init, init.slotId
+	S.inventory = init.inventory
+	local gui = mk("ScreenGui", { Name = "Fxield", ResetOnSpawn = false, DisplayOrder = 50, IgnoreGuiInset = false }, player.PlayerGui)
+	local open = mk("TextButton", { Text = "FX", Size = UDim2.fromOffset(44, 44), Position = UDim2.new(0, 8, 0.5, -22), BackgroundColor3 = T.accent, TextColor3 = Color3.new(0, 0, 0), Font = Enum.Font.GothamBlack, TextSize = 18 }, gui)
+	round(open, 22)
+	local win = round(mk("Frame", { Size = UDim2.new(0.94, 0, 0.78, 0), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = T.bg, Visible = false }, gui), 12)
+	mk("UISizeConstraint", { MaxSize = Vector2.new(620, 520) }, win)
+	local title = lbl(win, "Fxield  |  by " .. init.author .. "  v" .. init.version, { Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -120, 0, 26), Font = Enum.Font.GothamBlack, TextSize = 16, TextColor3 = T.accent })
+	balanceLabel = lbl(win, "", { Position = UDim2.new(1, -230, 0, 4), Size = UDim2.fromOffset(190, 26), TextXAlignment = Enum.TextXAlignment.Right, Font = Enum.Font.GothamBold })
+	btn(win, "X", function() win.Visible = false; stopPlacing(); selectCB = nil end, { Size = UDim2.fromOffset(30, 26), Position = UDim2.new(1, -36, 0, 4), BackgroundColor3 = T.bad })
+	local tabBar = mk("ScrollingFrame", { Size = UDim2.new(1, -12, 0, 34), Position = UDim2.fromOffset(6, 32), BackgroundTransparency = 1, ScrollBarThickness = 0, AutomaticCanvasSize = Enum.AutomaticSize.X, CanvasSize = UDim2.new() }, win)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, tabBar)
+	statusLabel = lbl(win, init.persistent and "Ready" or "Ready (DataStore unavailable: this session will NOT save)", { Position = UDim2.new(0, 10, 1, -26), Size = UDim2.new(1, -20, 0, 22), TextSize = 13, TextColor3 = init.persistent and T.good or T.bad })
+	local content = mk("Frame", { Size = UDim2.new(1, -12, 1, -100), Position = UDim2.fromOffset(6, 68), BackgroundTransparency = 1 }, win)
+
+	local order = { { "Shop", buildShop }, { "Place", buildPlace }, { "Wires", buildWires }, { "Images", buildImages }, { "Base", buildBase }, { "Money", buildMoney } }
+	for _, t in ipairs(order) do
+		local name = t[1]
+		local page = mk("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, ScrollBarThickness = 4, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new() }, content)
+		mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+		pages[name] = page
+		tabButtons[name] = btn(tabBar, name, function() showTab(name) end, { Size = UDim2.fromOffset(78, 30), BackgroundColor3 = T.row, TextColor3 = T.text })
+		t[2](page)
+	end
+	setBalance(init.balance)
+	open.Activated:Connect(function() win.Visible = not win.Visible; if win.Visible then showTab("Shop") end end)
+	Net.on("Balance", function(d) setBalance(d.balance) end)
+	UIS.InputBegan:Connect(function(i, gp) if not gp and i.KeyCode == Enum.KeyCode.F4 then open:Activate() end end)
+end
+
+return UI
