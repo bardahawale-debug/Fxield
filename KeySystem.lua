@@ -36,7 +36,7 @@ local Config = {
     MainGuiName     = "", -- Name of the main script's GUI to check if it's already executing
 
     -- [7] Hub Information & UI Text
-    HubName         = "Fxield Hun", -- The main title shown at the top of the GUI
+    HubName         = "Fxield Hub", -- The main title shown at the top of the GUI
     HubDescription  = "Made by a teenager!" -- The text shown below the title
 }
 
