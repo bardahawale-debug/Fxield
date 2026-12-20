@@ -1,12 +1,4 @@
---[[
-    ================================================================
-    [ OYB OFFICIAL | ROBLOX DEVELOPER ]
-    Website: https://oybofficial.com/
-    Builder: https://oybofficial.com/keysystem
-    YouTube: https://youtube.com/@OYBOfficial
-    Discord: https://discord.gg/kT55J724BK
-    ================================================================
-]]
+
 local Config = {
     -- [1] PlatoBoost Settings
     ServiceId       = 40810, -- Your PlatoBoost Service ID
@@ -33,7 +25,7 @@ local Config = {
 
     -- [6] GUI Management
     OldGuiName      = "KeySystem", -- Name of the old GUI to destroy if it's already open
-    MainGuiName     = "", -- Name of the main script's GUI to check if it's already executing
+    MainGuiName     = "Fxield", -- Name of the main script's GUI to check if it's already executing
 
     -- [7] Hub Information & UI Text
     HubName         = "Fxield Hub", -- The main title shown at the top of the GUI
